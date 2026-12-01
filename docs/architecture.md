@@ -1,6 +1,6 @@
 # Architecture
 
-> Describes the `log4j2-migration` branch (Log4j 2). For the Log4j 1 version see
+> Describes the `boot4-upgrade` branch (Spring Boot 4.2, Log4j 2.26). For the Log4j 1 version see
 > [`main`](https://github.com/klagrida/log4j-migration/blob/main/docs/architecture.md).
 
 ## Components
@@ -14,8 +14,8 @@ flowchart LR
     end
 
     subgraph Logging["Logging stack"]
-        SLF4J[SLF4J API] --> Binding[log4j-slf4j-impl]
-        Binding --> Log4j[Log4j 2.17.2<br/>log4j2-spring.xml]
+        SLF4J[SLF4J 2 API] --> Binding[log4j-slf4j2-impl]
+        Binding --> Log4j[Log4j 2.26.1<br/>log4j2-spring.xml]
         Log4j --> Console[CONSOLE<br/>ConsoleAppender]
         Log4j --> File[FILE<br/>RollingFileAppender]
         Log4j --> DB["DB<br/>DatabaseLogAppender<br/>(@Plugin DatabaseLog)"]
@@ -36,11 +36,11 @@ log traffic (DEBUG, INFO, WARN with a stack trace, MDC values) through a realist
 
 | Source | API used | How it reaches Log4j 2 |
 |---|---|---|
-| Our code (`CustomerService`, `DemoRunner`) | SLF4J | `log4j-slf4j-impl` binding |
-| Spring Framework / Spring Boot | Commons Logging (`spring-jcl`) | `spring-jcl` detects `log4j-api` and uses it directly |
-| HikariCP, Flyway | SLF4J | `log4j-slf4j-impl` binding |
+| Our code (`CustomerService`, `DemoRunner`) | SLF4J 2 | `log4j-slf4j2-impl` provider |
+| Spring Framework / Spring Boot | Commons Logging (`commons-logging` 1.4; Spring 7 dropped `spring-jcl`) | detects `log4j-api` and uses it directly |
+| HikariCP, Flyway | SLF4J 2 | `log4j-slf4j2-impl` provider |
 | Hibernate | JBoss Logging | JBoss Logging detects `log4j-api` directly |
-| PostgreSQL JDBC driver | `java.util.logging` | `jul-to-slf4j` (Boot installs `SLF4JBridgeHandler`) → SLF4J → Log4j 2 |
+| PostgreSQL JDBC driver | `java.util.logging` | `log4j-jul` (Boot installs `Log4jBridgeHandler`) |
 
 On `main`, JUL was not routed at all. It now ends up in the same appenders as everything else.
 
@@ -92,7 +92,7 @@ Key points:
 
 `log.warn("Rejected duplicate registration for {}", email, ex)` in `CustomerService`:
 
-1. SLF4J hands the call to `org.apache.logging.slf4j.Log4jLogger` (from `log4j-slf4j-impl`).
+1. SLF4J 2 hands the call to `org.apache.logging.slf4j.Log4jLogger` (from `log4j-slf4j2-impl`).
 2. Log4j 2 checks the level of the `LoggerConfig` for `com.example.logdemo` (DEBUG): WARN passes.
 3. A `LogEvent` is built: formatted message, throwable, a snapshot of the ThreadContext (`traceId`).
 4. The root `LoggerConfig` passes the event to its three `AppenderRef`s (additivity).

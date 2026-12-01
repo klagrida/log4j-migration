@@ -1,39 +1,34 @@
 # Logging setup (Log4j 2)
 
-> This branch (`log4j2-migration`) runs on **Log4j 2.17.2**. The Log4j 1 setup it replaced is documented in
-> [`docs/logging.md` on `main`](https://github.com/klagrida/log4j-migration/blob/main/docs/logging.md), and the
-> step-by-step change in the [migration guide](migration-guide.md).
+> This branch (`boot4-upgrade`) runs on **Log4j 2.26.1** with Spring Boot 4.2 and SLF4J 2. Earlier states:
+> Boot 2.7 + Log4j 2.17 on [`log4j2-migration`](https://github.com/klagrida/log4j-migration/blob/log4j2-migration/docs/logging.md),
+> Log4j 1 on [`main`](https://github.com/klagrida/log4j-migration/blob/main/docs/logging.md). See the
+> [migration guide](migration-guide.md) and the [Boot 4 upgrade guide](boot4-upgrade.md).
 
 ## Dependencies
 
 ```
 compile classpath (logging-related only)
-├── org.slf4j:slf4j-api:1.7.36                     (managed by Boot)
-└── org.springframework.boot:spring-boot-starter-log4j2:2.7.18
-    ├── org.apache.logging.log4j:log4j-slf4j-impl:2.17.2   SLF4J → Log4j 2 binding
-    │   └── org.apache.logging.log4j:log4j-api:2.17.2
-    ├── org.apache.logging.log4j:log4j-core:2.17.2          the implementation (+ plugin annotation processor)
-    ├── org.apache.logging.log4j:log4j-jul:2.17.2           java.util.logging → Log4j 2
-    └── org.slf4j:jul-to-slf4j:1.7.36
+├── org.slf4j:slf4j-api:2.0.20                     (managed by Boot)
+└── org.springframework.boot:spring-boot-starter-log4j2:4.2.0
+    ├── org.apache.logging.log4j:log4j-slf4j2-impl:2.26.1  SLF4J 2 → Log4j 2 provider
+    │   └── org.apache.logging.log4j:log4j-api:2.26.1
+    ├── org.apache.logging.log4j:log4j-core:2.26.1          the implementation (+ plugin annotation processor)
+    └── org.apache.logging.log4j:log4j-jul:2.26.1           java.util.logging → Log4j 2
 ```
 
 Still excluded from every starter: `spring-boot-starter-logging` (Logback).
 
-The Log4j 2 version is managed by Boot's `log4j2.version` property. To pick up a newer 2.x patch without
-upgrading Boot:
-
-```xml
-<properties>
-    <log4j2.version>2.24.3</log4j2.version>
-</properties>
-```
+The Log4j 2 version is managed by Boot's `log4j2.version` property (2.26.1 with Boot 4.2.0). Override it there to
+pick up a newer 2.x patch without upgrading Boot.
 
 ### Enforcer rule
 
 `maven-enforcer-plugin` fails `mvn verify` if the old stack comes back through a transitive dependency:
 `ch.qos.logback:*`, `log4j:log4j`, `org.slf4j:slf4j-log4j12`, `org.slf4j:slf4j-reload4j`,
 `ch.qos.reload4j:reload4j`, `org.apache.logging.log4j:log4j-to-slf4j` (that one would route Log4j 2 → SLF4J →
-Log4j 2 in a loop).
+Log4j 2 in a loop), and `org.apache.logging.log4j:log4j-slf4j-impl` (the SLF4J **1** binding: SLF4J 2 ignores it and
+falls back to a no-op logger).
 
 ## Spring Boot integration
 
@@ -135,7 +130,7 @@ Unchanged from `main`:
 
 ## MDC / ThreadContext
 
-Code still uses `org.slf4j.MDC`. With `log4j-slf4j-impl`, SLF4J's MDC delegates to Log4j 2's `ThreadContext`:
+Code still uses `org.slf4j.MDC`. With `log4j-slf4j2-impl`, SLF4J's MDC delegates to Log4j 2's `ThreadContext`:
 
 - `PatternLayout` reads it with `%X{traceId}` (same syntax as before).
 - The custom appender reads it with `event.getContextData().getValue("traceId")` (was `event.getMDC("traceId")`).
@@ -144,10 +139,10 @@ Code still uses `org.slf4j.MDC`. With `log4j-slf4j-impl`, SLF4J's MDC delegates 
 
 | Source | API | Reaches Log4j 2 through |
 |---|---|---|
-| our code, HikariCP, Flyway | SLF4J | `log4j-slf4j-impl` |
-| Spring Framework / Boot | `spring-jcl` | detects `log4j-api` and uses it directly |
+| our code, HikariCP, Flyway | SLF4J 2 | `log4j-slf4j2-impl` |
+| Spring Framework / Boot | `commons-logging` 1.4 (Spring 7 dropped `spring-jcl`) | detects `log4j-api` and uses it directly |
 | Hibernate | JBoss Logging | detects `log4j-api` and uses it directly |
-| PostgreSQL JDBC driver | `java.util.logging` | `jul-to-slf4j`: Boot installs `SLF4JBridgeHandler`, then SLF4J → Log4j 2 |
+| PostgreSQL JDBC driver | `java.util.logging` | `log4j-jul`: Boot installs `Log4jBridgeHandler` |
 
 ## The custom appender in short
 
@@ -166,6 +161,10 @@ Log4j discovers the plugin through
 `target/classes/META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat`, generated at compile
 time by the `PluginProcessor` annotation processor in `log4j-core`. If that file is missing (annotation processing
 disabled), Log4j reports `Error processing element DatabaseLog` and the DB appender silently does not exist.
+
+**JDK 23+ no longer runs annotation processors implicitly**, so the processor is declared explicitly in
+`maven-compiler-plugin` (`annotationProcessorPaths` + `annotationProcessors`) in `pom.xml`. See
+[trap 3 of the Boot 4 upgrade](boot4-upgrade.md#3-jdk-23-skips-the-log4j-plugin-processor).
 
 ## Reconfiguration
 

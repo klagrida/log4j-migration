@@ -10,7 +10,7 @@ No mocks of the logging framework or the database.
 |---|---|:-:|:-:|
 | Unit | `DatabaseLogAppenderTest` | - | - |
 | Integration | `CustomerServiceTest`, `DatabaseLogAppenderIntegrationTest`, `LoggingBackendTest` | ✓ | embedded PostgreSQL |
-| Smoke (CI only) | the packaged JAR | full app | `postgres:15` container |
+| Smoke (CI only) | the packaged JAR | full app | `postgres:17` container |
 
 Per-test descriptions are in the [class reference](classes.md#test-code).
 
@@ -35,9 +35,13 @@ mvn test -Dtest=DatabaseLogAppenderIntegrationTest
 mvn test -Dtest='CustomerServiceTest#rejects*'
 ```
 
-Requirements: JDK 8 or newer (on 9+ the code is compiled with `--release 8`), Maven 3.6+. No database to install.
+Requirements: JDK 17 or newer (tested on 17, 21, 25), Maven 3.6+. No database to install.
 
-Expected result: 16 tests, 0 failures on this branch (12 on `main`).
+Surefire runs the tests with `-Duser.timezone=Europe/Paris`. A non-UTC zone makes time zone bugs (like the
+[Hibernate 7 `Instant` change](boot4-upgrade.md#4-hibernate-7-stores-instant-in-utc-hibernate-5-stored-local-time)) fail
+the build, even on UTC CI runners.
+
+Expected result: 17 tests, 0 failures on this branch (16 on `log4j2-migration`, 12 on `main`).
 
 ## What the tests protect
 
@@ -59,25 +63,28 @@ Triggers: push to any branch, pull requests, manual (`workflow_dispatch`).
 
 ```mermaid
 flowchart LR
-    push([push / PR]) --> t8["test<br/>Java 8"]
-    push --> t17["test<br/>Java 17"]
-    t8 --> smoke["smoke<br/>JAR + postgres:15"]
-    t17 --> smoke
+    push([push / PR]) --> t17["test<br/>Java 17"]
+    push --> t21["test<br/>Java 21"]
+    push --> t25["test<br/>Java 25"]
+    t17 --> smoke["smoke<br/>JAR + postgres:17"]
+    t21 --> smoke
+    t25 --> smoke
 ```
 
-### Job `test` (matrix Java 8 and 17)
+### Job `test` (matrix Java 17, 21 and 25)
 
 1. Checkout, set up Temurin JDK with Maven cache.
 2. `mvn -B -ntp verify`: compile, enforcer rule, all tests on embedded PostgreSQL.
 3. Upload `target/surefire-reports/` as an artifact (always, also on failure).
 
-Java 17 is there so problems for the later `boot4-upgrade` branch show up early.
+Java 25 is there because JDK 23+ no longer runs annotation processors implicitly: it is the job that would catch a
+missing Log4j plugin index ([trap 3](boot4-upgrade.md#3-jdk-23-skips-the-log4j-plugin-processor)).
 
 ### Job `smoke`
 
-Runs only when both test jobs pass. It treats the app as a black box:
+Runs only when all test jobs pass. It runs the JAR on Java 17 and treats the app as a black box:
 
-1. Starts a `postgres:15` service container (`logdemo`/`logdemo`, health-checked with `pg_isready`).
+1. Starts a `postgres:17` service container (`logdemo`/`logdemo`, health-checked with `pg_isready`).
 2. `mvn -DskipTests package`, then `java -jar` with `DB_URL`/`DB_USER`/`DB_PASSWORD` (120 s timeout).
    `DemoRunner` registers a customer and a duplicate, then the app exits.
 3. Checks:

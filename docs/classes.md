@@ -1,7 +1,7 @@
 # Class reference
 
-All classes live under `com.example.logdemo`. This page describes the `log4j2-migration` branch; classes marked
-**(changed)** differ from `main`.
+All classes live under `com.example.logdemo`. This page describes the `boot4-upgrade` branch. **(changed)** marks
+classes that differ from `main` (Log4j 1). The Boot 4 upgrade itself only touched `Customer` and `CustomerServiceTest`.
 
 ```mermaid
 classDiagram
@@ -101,7 +101,7 @@ The CI smoke test relies on this runner.
 
 Unchanged; see the [database page](database.md) for the mapping.
 
-- `Customer`: JPA entity on table `customer` (`id`, `name`, `email` unique, `createdAt`), `javax.persistence`.
+- `Customer` **(changed)**: JPA entity on table `customer` (`id`, `name`, `email` unique, `createdAt`). Imports moved from `javax.persistence` to `jakarta.persistence` (Boot 4 / Jakarta EE). `createdAt` is an `Instant`, stored in JVM local time like on Boot 2.7, see [database](database.md#instant-columns-and-the-hibernate-7-change).
 - `CustomerRepository`: `JpaRepository<Customer, Long>` with `findByEmail` and `existsByEmail`.
 - `DuplicateCustomerException`: unchecked, `A customer with email <email> already exists`.
 
@@ -213,11 +213,11 @@ See [Testing & CI](testing.md) for the strategy.
 Abstract base for Spring Boot tests: one embedded PostgreSQL 14 per JVM, `spring.datasource.*` via
 `@DynamicPropertySource`, `DemoRunner` disabled. All subclasses share one cached Spring context.
 
-### `customer.CustomerServiceTest` (unchanged)
+### `customer.CustomerServiceTest` (one test added)
 
 | Test | Checks |
 |---|---|
-| `registersCustomerInPostgres` | entity saved, found by email, one row in `customer` |
+| **`storesCreatedAtInJvmLocalTimeLikeBeforeTheBoot4Upgrade`** (new on `boot4-upgrade`) | raw `created_at` equals the `Instant` in JVM local time, as Hibernate 5 wrote it; tests run in `Europe/Paris` so this also fails on UTC CI if the mapping changes |
 | `rejectsDuplicateEmailAndWritesWarningToAppLogTable` | exactly one `app_log` row with level, logger, message, MDC `traceId`, stack trace |
 
 Passing unchanged is the proof that business code behaves the same after the migration.
