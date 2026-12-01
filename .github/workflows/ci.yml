@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Java ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ["8", "17"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+
+      # Unit + integration tests; integration tests start a real embedded PostgreSQL
+      - name: Build and test
+        run: mvn -B -ntp verify
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports-java-${{ matrix.java }}
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+
+  smoke:
+    name: Smoke test packaged JAR against PostgreSQL
+    runs-on: ubuntu-latest
+    needs: test
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_DB: logdemo
+          POSTGRES_USER: logdemo
+          POSTGRES_PASSWORD: logdemo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U logdemo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/logdemo
+      DB_USER: logdemo
+      DB_PASSWORD: logdemo
+      PGPASSWORD: logdemo
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: Package
+        run: mvn -B -ntp -DskipTests package
+
+      - name: Run the application
+        run: timeout 120 java -jar target/log4j-migration-demo-*.jar | tee app-output.log
+
+      - name: Verify console, file and database logging
+        run: |
+          set -euo pipefail
+          echo "--- console output contains INFO from the app"
+          grep -E "INFO .*CustomerService .*Registered customer" app-output.log
+          echo "--- rolling file appender wrote logs/app.log"
+          grep -E "WARN .*Rejected duplicate registration" logs/app.log
+          echo "--- custom AppenderSkeleton appender wrote the WARN to PostgreSQL"
+          rows=$(psql -h localhost -U logdemo -d logdemo -tAc \
+            "select count(*) from app_log where level = 'WARN' and logger = 'com.example.logdemo.customer.CustomerService' and trace_id is not null and stack_trace like '%DuplicateCustomerException%'")
+          echo "matching app_log rows: $rows"
+          test "$rows" -ge 1
+          echo "--- nothing below WARN reached the database"
+          below=$(psql -h localhost -U logdemo -d logdemo -tAc "select count(*) from app_log where level in ('INFO','DEBUG','TRACE')")
+          test "$below" -eq 0
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs
+          path: |
+            app-output.log
+            logs/
+          if-no-files-found: ignore

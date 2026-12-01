@@ -1,0 +1,7 @@
+target/
+logs/
+*.log
+
+# IntelliJ
+.idea/
+*.iml
