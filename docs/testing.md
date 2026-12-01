@@ -8,7 +8,6 @@ No mocks of the logging framework or the database.
 
 | Level | Classes | Spring context | Database |
 |---|---|:-:|:-:|
-| Unit | `DatabaseLogAppenderTest` | - | - |
 | Integration | `CustomerServiceTest`, `DatabaseLogAppenderIntegrationTest`, `LoggingBackendTest` | ✓ | embedded PostgreSQL |
 | Smoke (CI only) | the packaged JAR | full app | `postgres:17` container |
 
@@ -41,7 +40,7 @@ Surefire runs the tests with `-Duser.timezone=Europe/Paris`. A non-UTC zone make
 [Hibernate 7 `Instant` change](boot4-upgrade.md#4-hibernate-7-stores-instant-in-utc-hibernate-5-stored-local-time)) fail
 the build, even on UTC CI runners.
 
-Expected result: 17 tests, 0 failures on this branch (16 on `log4j2-migration`, 12 on `main`).
+Expected result: 12 tests, 0 failures on this branch (11 on `log4j2-migration`, 8 on `main`).
 
 ## What the tests protect
 
@@ -49,13 +48,14 @@ Expected result: 17 tests, 0 failures on this branch (16 on `log4j2-migration`, 
 |---|---|
 | SLF4J no longer bound to Log4j 2 | `LoggingBackendTest.slf4jIsBoundToLog4j2` |
 | Boot not managing logging (e.g. `LoggingSystem=none` back) | `LoggingBackendTest.springBootManagesLog4j2` |
-| config file not loaded, plugin not found, appender missing | `LoggingBackendTest.log4j2SpringXmlIsLoadedWithAllAppenders`, `appenderFromLoggingConfigIsBoundToSpringDataSource` |
-| threshold lost in the new config | `storesWarnAndErrorButNotBelowThreshold`, `rejectsDuplicate...` (expects exactly 1 row) |
-| MDC not carried to the appender | `storesAllEventFields`, `rejectsDuplicate...` (`trace_id`) |
+| config file not loaded, plugin not found, appender missing | `LoggingBackendTest.log4j2SpringXmlIsLoadedWithAllAppenders`, `storesEventsThatHaveATraceId` |
+| "only events with an id" rule broken | `ignoresEventsWithoutTraceIdButTheFileStillHasThem`, `registersCustomerInPostgres` (0 rows without id) |
+| MDC not carried to the appender | `storesEventsThatHaveATraceId`, `storesAllEventFields` (`trace_id`) |
 | exception not passed to the appender | `storesAllEventFields` (`stack_trace`) |
 | message formatting changed | `storesAllEventFields` (`Payment 42 failed`) |
 | Logback or Log4j 1 reappears | `logbackIsNotOnTheClasspath`, `log4j1IsNotOnTheClasspath` + enforcer rule |
-| DB logging stops after a Log4j reconfiguration | `DatabaseLogAppenderIntegrationTest.keepsWritingAfterLog4jReconfiguration` |
+| DB logging stops after a Log4j reconfiguration | `keepsWritingAfterLog4jReconfiguration` |
+| `Instant` columns change meaning (Hibernate 7) | `storesCreatedAtInJvmLocalTimeLikeBeforeTheBoot4Upgrade` |
 
 ## GitHub Actions (`.github/workflows/ci.yml`)
 
@@ -92,11 +92,12 @@ Runs only when all test jobs pass. It runs the JAR on Java 17 and treats the app
    - `logs/app.log` contains the WARN → `FILE` appender works;
    - `app_log` has a WARN row from `CustomerService` with a `trace_id` and a stack trace containing
      `DuplicateCustomerException` → custom appender + MDC + throwable work;
-   - `app_log` has no INFO/DEBUG/TRACE rows → threshold works.
+   - `app_log` has the INFO `Demo run started` row (any level is stored when there is an id);
+   - `app_log` has no row without `trace_id` and none from Spring's startup (no id) → the "only with id" rule works.
 4. Uploads the console output and `logs/` as the `smoke-logs` artifact.
 
-This job catches problems unit tests cannot: packaging (the Boot fat JAR, including the `Log4j2Plugins.dat` plugin
-index), Boot's logging initialisation in a real `java -jar` run, a config file missing from the JAR, and a different PostgreSQL major version.
+This job catches problems unit tests cannot: packaging (the Boot fat JAR, including the `Log4j2Plugins.dat` plugin index), Boot's logging initialisation,
+a config file missing from the JAR, and a different PostgreSQL major version.
 
 ### Reading a failed run
 

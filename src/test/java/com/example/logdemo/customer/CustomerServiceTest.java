@@ -49,6 +49,8 @@ class CustomerServiceTest extends PostgresIntegrationTest {
                 .extracting(Customer::getName)
                 .isEqualTo("Jane Doe");
         assertThat(jdbc.queryForObject("select count(*) from customer", Integer.class)).isEqualTo(1);
+        // no traceId in the MDC: the service's log lines are not stored in app_log
+        assertThat(jdbc.queryForObject("select count(*) from app_log", Integer.class)).isZero();
     }
 
     /**
@@ -70,17 +72,18 @@ class CustomerServiceTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void rejectsDuplicateEmailAndWritesWarningToAppLogTable() {
+    void storesTheServiceLogLinesInAppLogWhenATraceIdIsSet() {
         MDC.put("traceId", "trace-dup-1");
         customerService.register("Jane Doe", "jane@example.com");
 
         assertThatThrownBy(() -> customerService.register("Jane Again", "jane@example.com"))
                 .isInstanceOf(DuplicateCustomerException.class);
 
-        // INFO "Registered customer" is below the DB appender's WARN threshold, so only the warning is stored
+        // every line logged while the traceId was set is stored, whatever its level
+        assertThat(jdbc.queryForList("select level from app_log order by id", String.class))
+                .containsExactly("DEBUG", "INFO", "DEBUG", "WARN");
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "select level, logger, message, trace_id, stack_trace from app_log");
-        assertThat(rows).hasSize(1);
+                "select level, logger, message, trace_id, stack_trace from app_log where level = 'WARN'");
         Map<String, Object> row = rows.get(0);
         assertThat(row.get("level")).isEqualTo("WARN");
         assertThat(row.get("logger")).isEqualTo(CustomerService.class.getName());

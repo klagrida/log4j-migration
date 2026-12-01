@@ -32,7 +32,7 @@ Diff: [log4j2-migration...boot4-upgrade](https://github.com/klagrida/log4j-migra
 | `application.properties` | `hibernate.type.preferred_instant_jdbc_type=TIMESTAMP` |
 | `CustomerServiceTest.java` | new test `storesCreatedAtInJvmLocalTimeLikeBeforeTheBoot4Upgrade` |
 | `.github/workflows/ci.yml` | matrix Java 17/21/25, smoke on Java 17 and `postgres:17` |
-| **Logging code** (`DatabaseLogAppender`, binder, `log4j2-spring.xml`) | **unchanged** |
+| **Logging code** (`DatabaseLogAppender`, `DataSourceConnector`, `log4j2-spring.xml`) | **unchanged** |
 
 ## The traps, in the order they showed up
 
@@ -69,7 +69,8 @@ classpath (Liquibase, Kafka, etc.): in Boot 4 you need their starter or `spring-
 
 ### 3. JDK 23+ skips the Log4j plugin processor
 
-On JDK 17 everything passed. On JDK 25 (the default JDK on the dev machine), 7 tests failed and Log4j printed:
+On JDK 17 everything passed. On JDK 25 (the default JDK on the dev machine), the appender tests failed and Log4j
+printed:
 
 ```
 ERROR Error processing element DatabaseLog ([Appenders: null]): CLASS_NOT_FOUND
@@ -145,7 +146,7 @@ off logging. The enforcer rule now bans it.
 
 ## What did not need changing
 
-- `DatabaseLogAppender`, `DatabaseLogAppenderBinder`, `log4j2-spring.xml`: the Log4j 2.17 → 2.26 jump is compatible.
+- `DatabaseLogAppender`, `DataSourceConnector`, `log4j2-spring.xml`: the Log4j 2.17 → 2.26 jump is compatible.
 - `CustomerService`, `DemoRunner`, `CustomerRepository`: SLF4J API and Spring Data JPA usage unchanged.
 - All existing tests: same assertions; JUnit 6 runs JUnit 5-style tests as they are.
 - `Application`, `@SpringBootTest`, `@DynamicPropertySource`.
@@ -158,4 +159,4 @@ off logging. The enforcer rule now bans it.
 - [x] `Log4j2Plugins.dat` generated on the newest JDK you build with
 - [x] `Instant` / `java.time` columns compared before/after on a **non-UTC** machine
 - [x] no SLF4J 1.x binding on the classpath (`mvn dependency:tree -Dincludes=org.apache.logging.log4j`)
-- [x] 17 tests green on Java 17, 21, 25; CI smoke job green on `postgres:17`
+- [x] 12 tests green on Java 17, 21, 25; CI smoke job green on `postgres:17`

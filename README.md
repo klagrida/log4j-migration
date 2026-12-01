@@ -26,10 +26,9 @@ Step by step:
 - `log4j2-spring.xml` with three appenders:
   - `CONSOLE` – `Console`
   - `FILE` – `RollingFile` → `logs/app.log`
-  - `DB` – **custom `DatabaseLogAppender`, a Log4j 2 `@Plugin` extending `AbstractAppender`**, WARN and above →
-    `app_log` table
-- `DatabaseLogAppenderBinder` gives the appender Spring's `DataSource` after startup, and again after every Log4j
-  reconfiguration (Log4j 2 creates new appender instances then).
+  - `DB` – **custom `DatabaseLogAppender`, a Log4j 2 `@Plugin` extending `AbstractAppender`**: inserts events **that
+    have an MDC `traceId`** into the `app_log` table and ignores the others (they are still in the file)
+- `DataSourceConnector` (a few lines) gives the appender Spring's `DataSource` once the app has started.
 
 ### Boot 4 specifics
 
@@ -45,9 +44,9 @@ Step by step:
 mvn verify
 ```
 
-17 tests run against a **real PostgreSQL** (zonky embedded-postgres binaries, no Docker needed), in the
-`Europe/Paris` time zone. They cover the custom appender writing to `app_log`, surviving a Log4j reconfiguration,
-and `Instant` storage. Requires JDK 17+ (tested on 17, 21, 25).
+12 tests run against a **real PostgreSQL** (zonky embedded-postgres binaries, no Docker needed), in the
+`Europe/Paris` time zone. They cover the custom appender inserting only events with an id (also after a Log4j
+reconfiguration) and `Instant` storage. Requires JDK 17+ (tested on 17, 21, 25).
 
 ## Run
 
@@ -60,7 +59,8 @@ DB_URL=jdbc:postgresql://localhost:5432/logdemo DB_USER=logdemo DB_PASSWORD=logd
 ```
 
 The demo runner registers a customer, then the same one again: you get INFO lines on the console and in
-`logs/app.log`, and the duplicate WARN (with stack trace and trace id) in `app_log`.
+`logs/app.log`; because the runner sets a `traceId`, its lines (including the duplicate WARN with stack trace) are
+also in `app_log`. Spring's startup lines have no `traceId`: they are only in the console and the file.
 
 ## CI
 

@@ -93,14 +93,12 @@ Size-based rolling, as before: `app.log` → `app.log.1` … `app.log.5`. Unlike
 `%i` is the backup index.
 
 ```xml
-<DatabaseLog name="DB" tableName="app_log">
-    <ThresholdFilter level="WARN" onMatch="ACCEPT" onMismatch="DENY"/>
-</DatabaseLog>
+<DatabaseLog name="DB" idKey="traceId"/>
 ```
 
 The custom appender. `DatabaseLog` is the **plugin name** from `@Plugin(name = "DatabaseLog")`, not a class name.
-`name` and `tableName` are passed to the `@PluginFactory` method; the nested `ThresholdFilter` arrives through
-`@PluginElement("Filter")`. This replaces Log4j 1's `Threshold=WARN`.
+`name` and `idKey` are passed to the `@PluginFactory` method (`@PluginAttribute("idKey")`); this replaces Log4j 1's
+`log4j.appender.DB.IdKey=traceId` → `setIdKey(...)`. No filter: the appender itself ignores events without an id.
 
 ```xml
 <Loggers>
@@ -122,11 +120,10 @@ Unchanged from `main`:
 
 | Event | CONSOLE | FILE | DB |
 |---|:-:|:-:|:-:|
-| `com.example.logdemo` DEBUG | ✓ | ✓ | - |
-| `com.example.logdemo` INFO | ✓ | ✓ | - |
-| any WARN/ERROR after context refresh | ✓ | ✓ | ✓ |
-| any WARN/ERROR during startup (before bind) | ✓ | ✓ | dropped |
-| `org.hibernate` INFO | - | - | - |
+| any event (at an enabled level) **with** MDC `traceId` | ✓ | ✓ | ✓ |
+| any event **without** MDC `traceId` (e.g. Spring startup) | ✓ | ✓ | - |
+| an event with `traceId` before Spring has started | ✓ | ✓ | - (no `DataSource` yet) |
+| `org.hibernate` INFO | - | - | - (level disabled) |
 
 ## MDC / ThreadContext
 
@@ -146,93 +143,41 @@ Code still uses `org.slf4j.MDC`. With `log4j-slf4j2-impl`, SLF4J's MDC delegates
 
 ## The custom appender in short
 
-See the [class reference](classes.md#loggingdatabaselogappender) for details.
+See the [class reference](classes.md#loggingdatabaselogappender-changed) for details.
 
 | Log4j 2 API | Our implementation |
 |---|---|
 | `@Plugin(name = "DatabaseLog", category = "Core", elementType = "appender")` | registers `<DatabaseLog>` |
-| `@PluginFactory createAppender(name, tableName, ignoreExceptions, filter, layout)` | validates the table name, builds the appender |
-| `extends AbstractAppender` | inherits filter, layout, lifecycle (`start`/`stop`), error handler |
-| `public void append(LogEvent)` | one JDBC insert |
-| `stop(timeout, unit)` | forgets the `DataSource` |
-| `error(msg, event, e)` + `ignoreExceptions()` | reports SQL failures; throws `AppenderLoggingException` only if `ignoreExceptions=false` |
+| `@PluginFactory createAppender(name, idKey)` | builds the appender from the XML attributes |
+| `extends AbstractAppender` | inherits name, lifecycle (`start`/`stop`), error handler |
+| `public void append(LogEvent)` | no id → return; otherwise one JDBC insert |
+| `error(msg, event, e)` | reports SQL failures without throwing |
 
 Log4j discovers the plugin through
 `target/classes/META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat`, generated at compile
 time by the `PluginProcessor` annotation processor in `log4j-core`. If that file is missing (annotation processing
-disabled), Log4j reports `Error processing element DatabaseLog` and the DB appender silently does not exist.
-
-**JDK 23+ no longer runs annotation processors implicitly**, so the processor is declared explicitly in
-`maven-compiler-plugin` (`annotationProcessorPaths` + `annotationProcessors`) in `pom.xml`. See
-[trap 3 of the Boot 4 upgrade](boot4-upgrade.md#3-jdk-23-skips-the-log4j-plugin-processor).
+disabled, or **JDK 23+**, which no longer runs processors found on the classpath), Log4j reports
+`Error processing element DatabaseLog: CLASS_NOT_FOUND` and the DB appender silently does not exist. On this branch the
+processor is therefore declared explicitly in `maven-compiler-plugin` (`annotationProcessorPaths` +
+`annotationProcessors`), see [trap 3 of the Boot 4 upgrade](boot4-upgrade.md#3-jdk-23-skips-the-log4j-plugin-processor).
 
 ## Reconfiguration
 
 Log4j 2 builds **new appender instances** each time it reconfigures (a file change with `monitorInterval`, JMX,
-`LoggerContext.setConfiguration(...)`). `DatabaseLogAppenderBinder` registers a `PropertyChangeListener` on the
-`LoggerContext` and hands the `DataSource` to the new `DatabaseLogAppender` as well. Without it, database logging
-would stop silently after the first reload. `DatabaseLogAppenderIntegrationTest.keepsWritingAfterLog4jReconfiguration`
+`LoggerContext.setConfiguration(...)`). The `DataSource` is a **static** field of `DatabaseLogAppender`, so the new
+instance can insert right away; nothing else is needed. `DatabaseLogAppenderIntegrationTest.keepsWritingAfterLog4jReconfiguration`
 covers this.
-
-To reload the config file automatically, add `monitorInterval="30"` (seconds) to `<Configuration>`. The binder
-already handles it.
 
 ## Declaring the DB appender: config file or code?
 
-Declaring `DatabaseLog` in `log4j2-spring.xml` is **not required**: Log4j 2 also accepts appenders added from
-Java code. This project keeps it in the config file on purpose. The three options:
+Declaring `DatabaseLog` in `log4j2-spring.xml` is **not required**: Log4j 2 also accepts appenders added from Java
+code (`ctx.getConfiguration().addAppender(...)`). This project keeps it in the config file:
 
-### 1. In the config file (what this project does)
+| | In `log4j2-spring.xml` (this project) | Added from code |
+|---|---|---|
+| Visibility | all appenders in one file; ops can turn it off without a code change | logging setup split between XML and Java |
+| Reconfiguration | recreated from the file on every reload | **lost** on every reload (`monitorInterval`, JMX): the new configuration is built from the file only |
+| Migration | 1:1 translation of `log4j.appender.DB=...` | registration code to write and maintain |
 
-```xml
-<DatabaseLog name="DB" tableName="app_log">
-    <ThresholdFilter level="WARN" onMatch="ACCEPT" onMismatch="DENY"/>
-</DatabaseLog>
-...
-<Root level="INFO">
-    <AppenderRef ref="DB"/>
-</Root>
-```
-
-| Pros | Cons |
-|---|---|
-| All logging setup is in one file: ops can see the DB appender, change its threshold, or turn it off without a code change | Log4j creates the appender **before** Spring exists, so it needs `DatabaseLogAppenderBinder` to receive the `DataSource` later |
-| Same levels, filters and reload behaviour as `CONSOLE` and `FILE` | Events logged before the bind are dropped |
-| Covered by `log4j2SpringXmlIsLoadedWithAllAppenders` | |
-
-### 2. Added from code (a Spring bean)
-
-```java
-@Bean
-ApplicationRunner registerDbAppender(DataSource dataSource) {
-    return args -> {
-        LoggerContext ctx = (LoggerContext) LogManager.getContext(false);
-        DatabaseLogAppender appender = DatabaseLogAppender.createAppender("DB", "app_log", true,
-                ThresholdFilter.createFilter(Level.WARN, Filter.Result.ACCEPT, Filter.Result.DENY), null);
-        appender.setDataSource(dataSource);
-        appender.start();
-        ctx.getConfiguration().addAppender(appender);
-        ctx.getConfiguration().getRootLogger().addAppender(appender, null, null);
-        ctx.updateLoggers();
-    };
-}
-```
-
-| Pros | Cons |
-|---|---|
-| The appender gets its `DataSource` immediately: no binder class | **Every later reconfiguration throws it away.** `monitorInterval` reloads, JMX and `LoggerContext.reconfigure()` build a new `Configuration` from the file, and appenders added in code are not in it (the same happens if you register it before Boot has loaded `log4j2-spring.xml`). You would have to rebuild and re-add the whole appender, which is the same trap the binder handles, only worse |
-| | Logging setup is split between XML and Java; the file no longer tells the full story |
-| | Nothing in the config shows that database logging exists |
-
-### 3. Log4j 2's built-in `<JDBC>` appender
-
-Log4j 2 ships a `JdbcAppender` (`<JDBC>`) that maps event fields to columns in XML (`<Column name="level"
-pattern="%level"/>`, `<Column name="trace_id" pattern="%X{traceId}"/>` ...). It could replace the custom class,
-but it gets connections from `<DataSource jndiName=...>` or a static `<ConnectionFactory class=... method=...>`,
-so reaching Spring's pool still needs a static holder. This project keeps a custom appender because the real
-project has one, and rewriting an `AppenderSkeleton` is the part of the migration worth practising.
-
-### Recommendation
-
-Keep it in the config file. The only extra work is the binder, and its tricky part (rebinding after a
-reconfiguration) is already handled and tested by `keepsWritingAfterLog4jReconfiguration`.
+Log4j 2 also ships a `<JDBC>` appender, but it has no "insert only if the MDC id is set" rule and needs a static
+connection factory or JNDI to reach Spring's pool, so the custom appender stays.
