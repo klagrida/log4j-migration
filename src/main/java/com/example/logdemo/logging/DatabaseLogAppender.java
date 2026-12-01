@@ -4,8 +4,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.regex.Pattern;
 
 import javax.sql.DataSource;
 
@@ -14,75 +12,55 @@ import org.apache.log4j.spi.ErrorCode;
 import org.apache.log4j.spi.LoggingEvent;
 
 /**
- * Log4j 1.x appender that writes log events into a PostgreSQL table.
+ * Log4j 1.x appender that inserts log events <b>that carry an id</b> into the {@code app_log} table.
+ * Events without the id are ignored here; the FILE appender still logs them.
  *
- * <p>Configured from log4j.properties like any Log4j 1 appender (bean-style setters, e.g.
- * {@code log4j.appender.DB.TableName=app_log}). Log4j initialises long before Spring, so the
- * {@link DataSource} is injected later by {@link DatabaseLogAppenderBinder}; events logged before
- * that are dropped and counted.
+ * <p>The id is read from the MDC key configured in log4j.properties ({@code log4j.appender.DB.IdKey}).
  */
 public class DatabaseLogAppender extends AppenderSkeleton {
 
-    private static final Pattern SQL_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,62}");
+    private static final String INSERT_SQL = "insert into app_log"
+            + " (logged_at, level, logger, thread, message, trace_id, stack_trace)"
+            + " values (?, ?, ?, ?, ?, ?, ?)";
 
-    /** Prevents endless recursion if the JDBC/pool code logs while we are writing an event. */
-    private static final ThreadLocal<Boolean> APPENDING = new ThreadLocal<>();
+    /** Log4j creates this appender before Spring starts, so Spring sets the DataSource later (see DataSourceConnector). */
+    private static volatile DataSource dataSource;
 
-    private volatile DataSource dataSource;
-    private String tableName = "app_log";
-    private String insertSql = buildInsertSql(tableName);
-    private final AtomicLong droppedEvents = new AtomicLong();
+    private String idKey = "traceId";
 
-    // ---- configuration (called by log4j's PropertyConfigurator) ----
-
-    public String getTableName() {
-        return tableName;
+    public static void setDataSource(DataSource ds) {
+        dataSource = ds;
     }
 
-    public void setTableName(String tableName) {
-        if (tableName == null || !SQL_IDENTIFIER.matcher(tableName).matches()) {
-            throw new IllegalArgumentException("Invalid table name: " + tableName);
-        }
-        this.tableName = tableName;
-        this.insertSql = buildInsertSql(tableName);
+    // called by log4j for log4j.appender.DB.IdKey
+    public void setIdKey(String idKey) {
+        this.idKey = idKey;
     }
 
-    // ---- wiring (called from Spring) ----
-
-    public void setDataSource(DataSource dataSource) {
-        this.dataSource = dataSource;
+    public String getIdKey() {
+        return idKey;
     }
-
-    public long getDroppedEvents() {
-        return droppedEvents.get();
-    }
-
-    // ---- AppenderSkeleton ----
 
     @Override
     protected void append(LoggingEvent event) {
-        DataSource ds = this.dataSource;
-        if (ds == null || APPENDING.get() != null) {
-            droppedEvents.incrementAndGet();
-            return;
+        Object id = event.getMDC(idKey);
+        DataSource ds = dataSource;
+        if (id == null || ds == null) {
+            return; // no id (or Spring not started yet): not stored in the database
         }
-        APPENDING.set(Boolean.TRUE);
         try (Connection connection = ds.getConnection();
-             PreparedStatement ps = connection.prepareStatement(insertSql)) {
+             PreparedStatement ps = connection.prepareStatement(INSERT_SQL)) {
             ps.setTimestamp(1, new Timestamp(event.getTimeStamp()));
             ps.setString(2, event.getLevel().toString());
             ps.setString(3, event.getLoggerName());
             ps.setString(4, event.getThreadName());
-            ps.setString(5, layout != null ? layout.format(event) : event.getRenderedMessage());
-            Object traceId = event.getMDC("traceId");
-            ps.setString(6, traceId != null ? traceId.toString() : null);
-            ps.setString(7, stackTraceOf(event));
+            ps.setString(5, event.getRenderedMessage());
+            ps.setString(6, id.toString());
+            String[] stackTrace = event.getThrowableStrRep();
+            ps.setString(7, stackTrace == null ? null : String.join(System.lineSeparator(), stackTrace));
             ps.executeUpdate();
         } catch (SQLException e) {
-            droppedEvents.incrementAndGet();
-            errorHandler.error("Could not write log event to table " + tableName, e, ErrorCode.WRITE_FAILURE, event);
-        } finally {
-            APPENDING.remove();
+            errorHandler.error("Could not insert log event", e, ErrorCode.WRITE_FAILURE, event);
         }
     }
 
@@ -94,17 +72,5 @@ public class DatabaseLogAppender extends AppenderSkeleton {
     @Override
     public void close() {
         closed = true;
-        dataSource = null;
-    }
-
-    private static String stackTraceOf(LoggingEvent event) {
-        String[] lines = event.getThrowableStrRep();
-        return lines == null ? null : String.join(System.lineSeparator(), lines);
-    }
-
-    private static String buildInsertSql(String table) {
-        return "insert into " + table
-                + " (logged_at, level, logger, thread, message, trace_id, stack_trace)"
-                + " values (?, ?, ?, ?, ?, ?, ?)";
     }
 }

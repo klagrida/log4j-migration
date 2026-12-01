@@ -8,7 +8,7 @@ No mocks of the logging framework or the database.
 
 | Level | Classes | Spring context | Database |
 |---|---|:-:|:-:|
-| Unit | `DatabaseLogAppenderTest`, `LoggingBackendTest` | - | - |
+| Unit | `LoggingBackendTest` | - | - |
 | Integration | `CustomerServiceTest`, `DatabaseLogAppenderIntegrationTest` | ✓ | embedded PostgreSQL |
 | Smoke (CI only) | the packaged JAR | full app | `postgres:15` container |
 
@@ -37,16 +37,16 @@ mvn test -Dtest='CustomerServiceTest#rejects*'
 
 Requirements: JDK 8 or newer (on 9+ the code is compiled with `--release 8`), Maven 3.6+. No database to install.
 
-Expected result on `main`: 12 tests, 0 failures.
+Expected result on `main`: 8 tests, 0 failures.
 
 ## What the tests protect during the migration
 
 | If this breaks... | ...this test fails |
 |---|---|
 | SLF4J no longer bound to the intended backend | `LoggingBackendTest.slf4jIsBoundToLog4j1` (rewrite it for Log4j 2) |
-| config file not loaded, appender missing | `LoggingBackendTest.log4jPropertiesIsLoadedWithAllAppenders`, `appenderFromLog4jPropertiesIsBoundToSpringDataSource` |
-| threshold lost in the new config | `storesWarnAndErrorButNotBelowThreshold`, `rejectsDuplicate...` (expects exactly 1 row) |
-| MDC not carried to the appender | `storesAllEventFields`, `rejectsDuplicate...` (`trace_id`) |
+| config file not loaded, appender missing | `LoggingBackendTest.log4jPropertiesIsLoadedWithAllAppenders`, `storesEventsThatHaveATraceId` |
+| "only events with an id" rule broken | `ignoresEventsWithoutTraceIdButTheFileStillHasThem`, `registersCustomerInPostgres` (0 rows without id) |
+| MDC not carried to the appender | `storesEventsThatHaveATraceId`, `storesAllEventFields` (`trace_id`) |
 | exception not passed to the appender | `storesAllEventFields` (`stack_trace`) |
 | message formatting changed | `storesAllEventFields` (`Payment 42 failed`) |
 | Logback reappears | `logbackIsNotOnTheClasspath` + enforcer rule |
@@ -83,7 +83,8 @@ Runs only when both test jobs pass. It treats the app as a black box:
    - `logs/app.log` contains the WARN → `FILE` appender works;
    - `app_log` has a WARN row from `CustomerService` with a `trace_id` and a stack trace containing
      `DuplicateCustomerException` → custom appender + MDC + throwable work;
-   - `app_log` has no INFO/DEBUG/TRACE rows → threshold works.
+   - `app_log` has the INFO `Demo run started` row (any level is stored when there is an id);
+   - `app_log` has no row without `trace_id` and none from Spring's startup (no id) → the "only with id" rule works.
 4. Uploads the console output and `logs/` as the `smoke-logs` artifact.
 
 This job catches problems unit tests cannot: packaging (the Boot fat JAR), the `LoggingSystem` property set in

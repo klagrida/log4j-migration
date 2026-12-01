@@ -39,8 +39,8 @@ problem, not a Spring problem.
 │   │   ├── CustomerService.java             # business logic, logs via SLF4J
 │   │   └── DuplicateCustomerException.java
 │   └── logging/
-│       ├── DatabaseLogAppender.java         # custom Log4j 1 appender (AppenderSkeleton)
-│       └── DatabaseLogAppenderBinder.java   # gives the appender Spring's DataSource
+│       ├── DatabaseLogAppender.java         # custom Log4j 1 appender (AppenderSkeleton): inserts events with an id
+│       └── DataSourceConnector.java         # gives the appender Spring's DataSource
 ├── src/main/resources/
 │   ├── application.properties
 │   ├── log4j.properties
@@ -48,7 +48,6 @@ problem, not a Spring problem.
 └── src/test/java/com/example/logdemo/
     ├── customer/CustomerServiceTest.java
     ├── logging/DatabaseLogAppenderIntegrationTest.java
-    ├── logging/DatabaseLogAppenderTest.java
     ├── logging/LoggingBackendTest.java
     └── support/PostgresIntegrationTest.java
 ```

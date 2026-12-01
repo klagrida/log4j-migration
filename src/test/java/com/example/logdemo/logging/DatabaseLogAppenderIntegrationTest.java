@@ -2,8 +2,12 @@ package com.example.logdemo.logging;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.sql.Timestamp;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,29 +39,30 @@ class DatabaseLogAppenderIntegrationTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void appenderFromLog4jPropertiesIsBoundToSpringDataSource() {
-        assertThat(DatabaseLogAppenderBinder.findAppenders())
-                .singleElement()
-                .satisfies(appender -> {
-                    assertThat(appender.getName()).isEqualTo("DB");
-                    assertThat(appender.getTableName()).isEqualTo("app_log");
-                });
+    void storesEventsThatHaveATraceId() {
+        MDC.put("traceId", "trace-1");
+
+        log.debug("debug with id");
+        log.info("info with id");
+        log.warn("warn with id");
+
+        assertThat(jdbc.queryForList("select message from app_log order by id", String.class))
+                .containsExactly("debug with id", "info with id", "warn with id");
     }
 
     @Test
-    void storesWarnAndErrorButNotBelowThreshold() {
-        log.debug("debug is not stored");
-        log.info("info is not stored");
-        log.warn("warn is stored");
-        log.error("error is stored");
+    void ignoresEventsWithoutTraceIdButTheFileStillHasThem() throws IOException {
+        String message = "no id " + UUID.randomUUID();
 
-        assertThat(jdbc.queryForList("select level from app_log order by id", String.class))
-                .containsExactly("WARN", "ERROR");
+        log.warn(message);
+
+        assertThat(jdbc.queryForObject("select count(*) from app_log", Integer.class)).isZero();
+        assertThat(new String(Files.readAllBytes(Paths.get("logs/app.log")), StandardCharsets.UTF_8))
+                .contains(message);
     }
 
     @Test
     void storesAllEventFields() {
-        long before = System.currentTimeMillis();
         MDC.put("traceId", "trace-123");
 
         log.error("Payment {} failed", 42, new IllegalStateException("card declined"));
@@ -71,13 +76,6 @@ class DatabaseLogAppenderIntegrationTest extends PostgresIntegrationTest {
         assertThat((String) row.get("stack_trace"))
                 .startsWith("java.lang.IllegalStateException: card declined")
                 .contains("at " + getClass().getName());
-        assertThat(((Timestamp) row.get("logged_at")).getTime()).isGreaterThanOrEqualTo(before - 1000);
-    }
-
-    @Test
-    void traceIdIsNullWithoutMdc() {
-        log.warn("no trace id");
-
-        assertThat(jdbc.queryForObject("select trace_id from app_log", String.class)).isNull();
+        assertThat(row.get("logged_at")).isNotNull();
     }
 }

@@ -26,6 +26,7 @@ class LoggingBackendTest {
         assertThat(root.getAppender("CONSOLE")).isInstanceOf(org.apache.log4j.ConsoleAppender.class);
         assertThat(root.getAppender("FILE")).isInstanceOf(org.apache.log4j.RollingFileAppender.class);
         assertThat(root.getAppender("DB")).isInstanceOf(DatabaseLogAppender.class);
+        assertThat(((DatabaseLogAppender) root.getAppender("DB")).getIdKey()).isEqualTo("traceId");
         assertThat(LogManager.getLogger("com.example.logdemo").getLevel())
                 .isEqualTo(org.apache.log4j.Level.DEBUG);
     }

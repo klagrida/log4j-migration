@@ -83,14 +83,17 @@ jobs:
           grep -E "INFO .*CustomerService .*Registered customer" app-output.log
           echo "--- rolling file appender wrote logs/app.log"
           grep -E "WARN .*Rejected duplicate registration" logs/app.log
-          echo "--- custom AppenderSkeleton appender wrote the WARN to PostgreSQL"
+          echo "--- custom appender stored the demo run (it has a traceId), including the WARN with its stack trace"
           rows=$(psql -h localhost -U logdemo -d logdemo -tAc \
             "select count(*) from app_log where level = 'WARN' and logger = 'com.example.logdemo.customer.CustomerService' and trace_id is not null and stack_trace like '%DuplicateCustomerException%'")
           echo "matching app_log rows: $rows"
           test "$rows" -ge 1
-          echo "--- nothing below WARN reached the database"
-          below=$(psql -h localhost -U logdemo -d logdemo -tAc "select count(*) from app_log where level in ('INFO','DEBUG','TRACE')")
-          test "$below" -eq 0
+          info=$(psql -h localhost -U logdemo -d logdemo -tAc "select count(*) from app_log where message = 'Demo run started'")
+          test "$info" -eq 1
+          echo "--- events without a traceId (e.g. Spring startup) were not stored, but are in the file"
+          noid=$(psql -h localhost -U logdemo -d logdemo -tAc "select count(*) from app_log where trace_id is null or logger like 'org.springframework%'")
+          test "$noid" -eq 0
+          grep -E "INFO .*org.springframework" logs/app.log | head -1
 
       - name: Upload logs
         if: always()
