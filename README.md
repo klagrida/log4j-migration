@@ -4,9 +4,12 @@ A small Spring Boot app used as a sandbox for migrating **Log4j 1.x → Log4j 2*
 
 | Branch | Spring Boot | Java | Logging |
 |---|---|---|---|
-| `main` (this) | 2.7.18 | 8 | SLF4J → `slf4j-log4j12` → **Log4j 1.2.17**, `log4j.properties` |
-| `log4j2-migration` (next) | 2.7.18 | 8 | SLF4J → **Log4j 2** (`spring-boot-starter-log4j2`), `log4j2.xml` |
+| `main` | 2.7.18 | 8 | SLF4J → `slf4j-log4j12` → **Log4j 1.2.17**, `log4j.properties` |
+| `log4j2-migration` (this) | 2.7.18 | 8 | SLF4J → `log4j-slf4j-impl` → **Log4j 2.17.2**, `log4j2-spring.xml` |
 | `boot4-upgrade` (later) | 4.x | 17+ | Log4j 2 |
+
+What changed between the two: [main...log4j2-migration](https://github.com/klagrida/log4j-migration/compare/main...log4j2-migration),
+explained step by step in the [migration guide](docs/migration-guide.md).
 
 📖 **Full documentation in [`docs/`](docs/README.md)**: [architecture](docs/architecture.md) ·
 [class reference](docs/classes.md) · [logging setup](docs/logging.md) · [database](docs/database.md) ·
@@ -16,22 +19,19 @@ A small Spring Boot app used as a sandbox for migrating **Log4j 1.x → Log4j 2*
 
 - Spring Data JPA + Hibernate on PostgreSQL, schema managed by Flyway (`src/main/resources/db/migration`).
 - `CustomerService` logs through the SLF4J API (DEBUG/INFO/WARN with exception, MDC `traceId`).
-- `log4j.properties` with three appenders:
-  - `CONSOLE` – `ConsoleAppender`
-  - `FILE` – `RollingFileAppender` → `logs/app.log`
-  - `DB` – **custom `DatabaseLogAppender extends AppenderSkeleton`**, WARN and above → `app_log` table
-- `DatabaseLogAppenderBinder` gives the appender Spring's `DataSource` after startup (Log4j starts before Spring).
+- `log4j2-spring.xml` with three appenders:
+  - `CONSOLE` – `Console`
+  - `FILE` – `RollingFile` → `logs/app.log`
+  - `DB` – **custom `DatabaseLogAppender`, a Log4j 2 `@Plugin` extending `AbstractAppender`**, WARN and above →
+    `app_log` table
+- `DatabaseLogAppenderBinder` gives the appender Spring's `DataSource` after startup, and again after every Log4j
+  reconfiguration (Log4j 2 creates new appender instances then).
 
-### Log4j 1 on Spring Boot
+### Log4j 2 on Spring Boot
 
-Boot dropped Log4j 1 support in 1.4, so this project:
-
-1. excludes `spring-boot-starter-logging` (Logback) from every starter,
-2. adds `log4j:log4j:1.2.17` + `org.slf4j:slf4j-log4j12:1.7.32`,
-3. disables Boot's logging system (`-Dorg.springframework.boot.logging.LoggingSystem=none`, set in `Application.main` and in Surefire) so Log4j 1 configures itself from `log4j.properties`,
-4. uses `maven-enforcer-plugin` to fail the build if Logback or Log4j 2 come back.
-
-> Log4j 1.x is end-of-life and has known CVEs. That is exactly why this project exists – don't ship it.
+- `spring-boot-starter-log4j2` replaces Logback (still excluded from every starter).
+- Spring Boot's `Log4J2LoggingSystem` loads `log4j2-spring.xml`; `logging.level.*` in `application.properties` works.
+- `maven-enforcer-plugin` fails the build if Log4j 1, reload4j, `slf4j-log4j12` or Logback come back.
 
 ## Build & test
 
@@ -39,8 +39,9 @@ Boot dropped Log4j 1 support in 1.4, so this project:
 mvn verify
 ```
 
-Tests run against a **real PostgreSQL** (zonky embedded-postgres binaries, no Docker needed), including the custom
-appender writing to the `app_log` table. JDK 8+ works; on JDK 9+ the code is compiled with `--release 8`.
+16 tests run against a **real PostgreSQL** (zonky embedded-postgres binaries, no Docker needed), including the
+custom appender writing to the `app_log` table and surviving a Log4j reconfiguration. JDK 8+ works; on JDK 9+ the
+code is compiled with `--release 8`.
 
 ## Run
 
@@ -53,7 +54,8 @@ DB_URL=jdbc:postgresql://localhost:5432/logdemo DB_USER=logdemo DB_PASSWORD=logd
 ```
 
 The demo runner registers a customer, then the same one again: you get INFO lines on the console and in
-`logs/app.log`, and the duplicate WARN (with stack trace and trace id) in `app_log`.
+`logs/app.log`, and the duplicate WARN (with stack trace and trace id) in `app_log`. The output is identical to
+`main`.
 
 ## CI
 

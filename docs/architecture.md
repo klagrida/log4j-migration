@@ -1,5 +1,8 @@
 # Architecture
 
+> Describes the `log4j2-migration` branch (Log4j 2). For the Log4j 1 version see
+> [`main`](https://github.com/klagrida/log4j-migration/blob/main/docs/architecture.md).
+
 ## Components
 
 ```mermaid
@@ -11,18 +14,18 @@ flowchart LR
     end
 
     subgraph Logging["Logging stack"]
-        SLF4J[SLF4J API] --> Binding[slf4j-log4j12]
-        Binding --> Log4j[Log4j 1.2.17]
+        SLF4J[SLF4J API] --> Binding[log4j-slf4j-impl]
+        Binding --> Log4j[Log4j 2.17.2<br/>log4j2-spring.xml]
         Log4j --> Console[CONSOLE<br/>ConsoleAppender]
         Log4j --> File[FILE<br/>RollingFileAppender]
-        Log4j --> DB[DB<br/>DatabaseLogAppender]
+        Log4j --> DB["DB<br/>DatabaseLogAppender<br/>(@Plugin DatabaseLog)"]
     end
 
     Runner -. logs .-> SLF4J
     Service -. logs .-> SLF4J
     Repo --> PG[(PostgreSQL)]
     DB -->|"WARN+ rows"| PG
-    Binder -->|"setDataSource()"| DB
+    Binder -->|"setDataSource()<br/>+ on every reconfiguration"| DB
     File --> LogFile[[logs/app.log]]
 ```
 
@@ -31,76 +34,83 @@ log traffic (DEBUG, INFO, WARN with a stack trace, MDC values) through a realist
 
 ## Who logs through what
 
-| Source | API used | How it reaches Log4j 1 |
+| Source | API used | How it reaches Log4j 2 |
 |---|---|---|
-| Our code (`CustomerService`, `DemoRunner`) | SLF4J | `slf4j-log4j12` binding |
-| Spring Framework / Spring Boot | Commons Logging (`spring-jcl`) | `spring-jcl` detects SLF4J on the classpath and delegates to it |
-| HikariCP, Flyway | SLF4J | `slf4j-log4j12` binding |
-| Hibernate | JBoss Logging | JBoss Logging detects Log4j 1 directly (`org.apache.log4j.LogManager`) |
-| PostgreSQL JDBC driver | `java.util.logging` | not routed (JUL stays separate, which is fine) |
+| Our code (`CustomerService`, `DemoRunner`) | SLF4J | `log4j-slf4j-impl` binding |
+| Spring Framework / Spring Boot | Commons Logging (`spring-jcl`) | `spring-jcl` detects `log4j-api` and uses it directly |
+| HikariCP, Flyway | SLF4J | `log4j-slf4j-impl` binding |
+| Hibernate | JBoss Logging | JBoss Logging detects `log4j-api` directly |
+| PostgreSQL JDBC driver | `java.util.logging` | `jul-to-slf4j` (Boot installs `SLF4JBridgeHandler`) → SLF4J → Log4j 2 |
 
-This matters for the migration: after switching to Log4j 2, every row of this table must still end up in the
-new backend (see [migration guide](migration-guide.md#check-every-logging-api-still-arrives)).
+On `main`, JUL was not routed at all. It now ends up in the same appenders as everything else.
 
 ## Startup sequence
 
 ```mermaid
 sequenceDiagram
-    participant Main as Application.main
-    participant L4J as Log4j 1 (LogManager)
     participant Boot as SpringApplication
+    participant L4J as Log4j 2 (LoggerContext)
+    participant LS as Log4J2LoggingSystem
     participant Fly as Flyway
     participant Binder as DatabaseLogAppenderBinder
     participant App as DatabaseLogAppender
 
-    Main->>Main: set LoggingSystem=none
-    Main->>Boot: run()
-    Note over L4J: First Logger lookup triggers Log4j's static init:<br/>reads log4j.properties, creates CONSOLE, FILE, DB<br/>(DB has no DataSource yet)
+    Boot->>L4J: first Logger lookup
+    Note over L4J: starts with Boot's quiet placeholder config<br/>(SpringBootConfigurationFactory)
+    Boot->>LS: ApplicationEnvironmentPreparedEvent
+    LS->>L4J: load log4j2-spring.xml
+    Note over L4J: plugin index → @PluginFactory createAppender()<br/>creates CONSOLE, FILE, DB (no DataSource yet)
     Boot->>Boot: create DataSource (Hikari)
     Boot->>Fly: migrate (creates customer, app_log)
     Boot->>Boot: JPA EntityManagerFactory, repositories
     Boot-->>Binder: ContextRefreshedEvent
+    Binder->>L4J: addPropertyChangeListener
     Binder->>App: setDataSource(dataSource)
     Boot->>Boot: run CommandLineRunners (DemoRunner)
     Note over App: WARN+ events are now written to app_log
+    opt Log4j reconfigures (monitorInterval, JMX, ...)
+        L4J->>App: stop() old instance
+        L4J-->>Binder: PROPERTY_CONFIG changed
+        Binder->>App: setDataSource() on the new instance
+    end
     Boot-->>Binder: ContextClosedEvent (shutdown)
     Binder->>App: setDataSource(null)
 ```
 
 Key points:
 
-1. **Log4j starts before Spring.** It initialises itself the first time any logger is requested, long before the
-   application context exists. That is why the custom appender cannot get its `DataSource` from configuration and
-   needs the [binder](classes.md#databaselogappenderbinder).
-2. **Events before the bind are dropped**, not queued. They are counted in `DatabaseLogAppender#getDroppedEvents()`.
-   Startup warnings (e.g. Flyway notices) therefore only go to console and file.
-3. **The bind happens on `ContextRefreshedEvent`**, after Flyway has created `app_log`, so the first insert never
-   hits a missing table.
-4. **The unbind happens on `ContextClosedEvent`**, before Hikari closes the pool, so late log events during
-   shutdown are dropped instead of failing on a closed pool.
+1. **Log4j starts before Spring**, as on `main`. On this branch it starts with a placeholder and Boot loads the
+   real `log4j2-spring.xml` once the `Environment` is ready, but that is still before any bean exists. So the
+   appender still needs the [binder](classes.md#loggingdatabaselogappenderbinder-changed) to get its `DataSource`.
+2. **Events before the bind are dropped**, not queued, and counted in `getDroppedEvents()`.
+3. **The bind happens on `ContextRefreshedEvent`**, after Flyway has created `app_log`.
+4. **The unbind happens on `ContextClosedEvent`**, before Hikari closes the pool.
+5. **New on this branch: reconfiguration.** Log4j 2 replaces appender instances when it reconfigures; the binder
+   rebinds the new ones through a `PropertyChangeListener`.
 
 ## Path of one log call
 
 `log.warn("Rejected duplicate registration for {}", email, ex)` in `CustomerService`:
 
-1. SLF4J formats the message (`{}` → email) and hands the event to `org.slf4j.impl.Log4jLoggerAdapter`.
-2. The adapter calls Log4j 1's `Logger.log(...)` for `com.example.logdemo.customer.CustomerService`.
-3. Log4j checks the effective level (`com.example.logdemo=DEBUG`): WARN passes.
-4. The event goes to every appender attached up the hierarchy - here the three appenders on the root logger.
-5. `CONSOLE` and `FILE` format it with their `PatternLayout` (including `%X{traceId}` from the MDC).
-6. `DB` checks its `Threshold=WARN` (passes), then `DatabaseLogAppender.append()` inserts one row into
-   `app_log`, including the full stack trace and the MDC `traceId`.
+1. SLF4J hands the call to `org.apache.logging.slf4j.Log4jLogger` (from `log4j-slf4j-impl`).
+2. Log4j 2 checks the level of the `LoggerConfig` for `com.example.logdemo` (DEBUG): WARN passes.
+3. A `LogEvent` is built: formatted message, throwable, a snapshot of the ThreadContext (`traceId`).
+4. The root `LoggerConfig` passes the event to its three `AppenderRef`s (additivity).
+5. `CONSOLE` and `FILE` format it with `PatternLayout` (including `%X{traceId}` and the stack trace).
+6. For `DB`, Log4j calls `isFiltered(event)`. The `ThresholdFilter(WARN)` accepts it, then
+   `DatabaseLogAppender.append()` inserts one row into `app_log`.
 
-An INFO call follows the same path but stops at step 6: `AppenderSkeleton.doAppend()` rejects it because it is
-below the `DB` appender's threshold, so `append()` is never called.
+An INFO call stops at step 6: the `ThresholdFilter` returns `DENY`, so `append()` is never called.
 
 ## Design decisions
 
 | Decision | Why |
 |---|---|
-| Custom appender writes synchronously | Simple and deterministic for tests. A real project might wrap it in `AsyncAppender`. |
+| Custom appender writes synchronously | Simple and deterministic for tests. Could be wrapped in `<Async>` or used with async loggers (then `LogEvent`s are mutable; call `toImmutable()` before queueing). |
 | Appender uses its own pooled connection, autocommit | A log row survives even if the business transaction that logged it rolls back. |
-| Re-entrancy guard (`ThreadLocal`) in the appender | If Hikari or the JDBC driver logs a WARN while we are inserting, we would recurse forever. |
+| Re-entrancy guard (`ThreadLocal`) in the appender | If Hikari or the JDBC driver logs a WARN while we are inserting, we would recurse. Log4j 2's own check only prints a status warning. |
 | Table name validated as an SQL identifier | It is concatenated into the `INSERT`; validation rules out SQL injection through config. |
+| `log4j2-spring.xml`, not `log4j2.xml` | Loaded once, by Boot; `logging.level.*` and Spring profiles work. |
+| `%d{DEFAULT}` instead of `%d{ISO8601}` | Keeps log lines byte-identical to the Log4j 1 format. |
 | Flyway owns the schema, Hibernate only validates | `app_log` is not a JPA entity, and the schema should be explicit. |
-| Non-web app (`CommandLineRunner`) | Keeps the logging output focused; nothing in the migration depends on a web layer. |
+| Non-web app (`CommandLineRunner`) | Keeps the logging output focused. |

@@ -1,114 +1,129 @@
-# Logging setup (Log4j 1.x)
+# Logging setup (Log4j 2)
+
+> This branch (`log4j2-migration`) runs on **Log4j 2.17.2**. The Log4j 1 setup it replaced is documented in
+> [`docs/logging.md` on `main`](https://github.com/klagrida/log4j-migration/blob/main/docs/logging.md), and the
+> step-by-step change in the [migration guide](migration-guide.md).
 
 ## Dependencies
 
-Spring Boot ships Logback by default through `spring-boot-starter-logging`. This project removes it and puts
-Log4j 1 in its place.
-
 ```
 compile classpath (logging-related only)
-├── org.slf4j:slf4j-api:1.7.36            (managed by Boot)
-├── org.slf4j:slf4j-log4j12:1.7.32        SLF4J → Log4j 1 binding
-├── log4j:log4j:1.2.17                    Log4j 1 itself
-├── org.springframework:spring-jcl        Spring's Commons Logging bridge → detects SLF4J
-└── org.jboss.logging:jboss-logging       Hibernate's facade → detects Log4j 1
+├── org.slf4j:slf4j-api:1.7.36                     (managed by Boot)
+└── org.springframework.boot:spring-boot-starter-log4j2:2.7.18
+    ├── org.apache.logging.log4j:log4j-slf4j-impl:2.17.2   SLF4J → Log4j 2 binding
+    │   └── org.apache.logging.log4j:log4j-api:2.17.2
+    ├── org.apache.logging.log4j:log4j-core:2.17.2          the implementation (+ plugin annotation processor)
+    ├── org.apache.logging.log4j:log4j-jul:2.17.2           java.util.logging → Log4j 2
+    └── org.slf4j:jul-to-slf4j:1.7.36
 ```
 
-Excluded on purpose (on every starter: `spring-boot-starter`, `-data-jpa`, `-test`):
+Still excluded from every starter: `spring-boot-starter-logging` (Logback).
 
+The Log4j 2 version is managed by Boot's `log4j2.version` property. To pick up a newer 2.x patch without
+upgrading Boot:
+
+```xml
+<properties>
+    <log4j2.version>2.24.3</log4j2.version>
+</properties>
 ```
-org.springframework.boot:spring-boot-starter-logging
-├── ch.qos.logback:logback-classic
-├── org.apache.logging.log4j:log4j-to-slf4j
-└── org.slf4j:jul-to-slf4j
-```
-
-### Why `slf4j-log4j12` is pinned to 1.7.32
-
-From SLF4J 1.7.33 on, `slf4j-log4j12` is only a relocation POM pointing to `slf4j-reload4j`, which depends on
-`ch.qos.reload4j:reload4j` (a maintained fork of Log4j 1) instead of `log4j:log4j`. 1.7.32 is the last version
-that really binds to `log4j:log4j:1.2.17`, which is what most legacy projects have.
 
 ### Enforcer rule
 
-`maven-enforcer-plugin` (`bannedDependencies`) fails `mvn verify` if any of these come back transitively:
-`ch.qos.logback:*`, `log4j-core`, `log4j-to-slf4j`, `log4j-slf4j-impl`. Two SLF4J bindings on the classpath only
-produce a warning at runtime and a random winner, so it is better to fail the build.
+`maven-enforcer-plugin` fails `mvn verify` if the old stack comes back through a transitive dependency:
+`ch.qos.logback:*`, `log4j:log4j`, `org.slf4j:slf4j-log4j12`, `org.slf4j:slf4j-reload4j`,
+`ch.qos.reload4j:reload4j`, `org.apache.logging.log4j:log4j-to-slf4j` (that one would route Log4j 2 → SLF4J →
+Log4j 2 in a loop).
 
-## Spring Boot workaround
+## Spring Boot integration
 
-Spring Boot dropped Log4j 1 support in 1.4 (`Log4JLoggingSystem` was removed). Without help, Boot 2.7 would pick
-`JavaLoggingSystem`. The project sets:
+No workaround any more. Boot sees `log4j-core` on the classpath and uses `Log4J2LoggingSystem`:
 
+1. On the first logger lookup, Log4j 2 starts with Boot's own `SpringBootConfigurationFactory`, a quiet
+   placeholder configuration. You don't get the usual "No Log4j 2 configuration file found" warning.
+2. When the Spring `Environment` is ready (`ApplicationEnvironmentPreparedEvent`), Boot finds
+   `log4j2-spring.xml` on the classpath and loads it.
+3. `logging.level.*` from `application.properties` is applied on top. It works again on this branch.
+
+`log4j2-spring.xml` rather than `log4j2.xml`: with the plain name, Log4j would configure itself from the file at
+class-load time and Boot would then configure it a second time. The `-spring` suffix means it is loaded once, by
+Boot, and Spring extensions (`<SpringProfile>`, `${spring:...}` lookups) are available.
+
+> Consequence: code that runs **without** a Spring context (plain unit tests, a `main` without Boot) gets Boot's
+> placeholder configuration, not `log4j2-spring.xml`. That is why `LoggingBackendTest` is a Spring test on this
+> branch.
+
+## `log4j2-spring.xml` explained
+
+```xml
+<Configuration status="WARN">
 ```
-org.springframework.boot.logging.LoggingSystem=none
-```
 
-- in `Application.main()` (for `java -jar`, unless set on the command line),
-- in Surefire's `systemPropertyVariables` (for `mvn test`).
+`status` is the level of Log4j's **own** internal logger (the StatusLogger). Raise it to `DEBUG` when a plugin is not
+found or an attribute is ignored. It prints exactly what Log4j does while reading the file.
 
-> If you run a test from the IDE without Maven, this property is not set. Tests still pass, because
-> `JavaLoggingSystem` only touches `java.util.logging`, but Boot prints its own startup lines differently.
-
-Effect: Boot's `logging.*` properties are ignored. All logging configuration lives in `log4j.properties`.
-
-## `log4j.properties` explained
-
-Log4j 1 finds `log4j.properties` on the classpath by itself during its static initialisation (the first
-`Logger` lookup). Nobody calls `PropertyConfigurator.configure()` explicitly.
-
-```properties
-log4j.rootLogger=INFO, CONSOLE, FILE, DB
-```
-
-Root level INFO, and three appenders attached to the root. Every logger inherits them (additivity is on by default).
-
-```properties
-log4j.appender.CONSOLE=org.apache.log4j.ConsoleAppender
-log4j.appender.CONSOLE.Target=System.out
-log4j.appender.CONSOLE.layout=org.apache.log4j.PatternLayout
-log4j.appender.CONSOLE.layout.ConversionPattern=%d{ISO8601} %-5p [%t] %c{1} [%X{traceId}] - %m%n
+```xml
+<Properties>
+    <Property name="consolePattern">%d{DEFAULT} %-5p [%t] %c{1} [%X{traceId}] - %m%n</Property>
+    <Property name="filePattern">%d{DEFAULT} %-5p [%t] %c [%X{traceId}] - %m%n</Property>
+</Properties>
 ```
 
 | Token | Meaning |
 |---|---|
-| `%d{ISO8601}` | `2026-12-01 22:59:53,681` |
+| `%d{DEFAULT}` | `2026-12-01 22:59:53,681`, **same output as Log4j 1's `%d{ISO8601}`**. Log4j 2's `%d{ISO8601}` prints `2026-12-01T22:59:53,681`. |
 | `%-5p` | level, left-aligned to 5 chars |
 | `[%t]` | thread name |
-| `%c{1}` | last segment of the logger name (`CustomerService`) |
-| `[%X{traceId}]` | MDC value `traceId`, empty if missing |
-| `%m%n` | message + newline (stack trace is appended automatically by `ConsoleAppender`) |
+| `%c{1}` / `%c` | last segment / full logger name |
+| `[%X{traceId}]` | ThreadContext (MDC) value `traceId`, empty if missing |
+| `%m%n` | message + newline; the stack trace is appended by `PatternLayout` (`alwaysWriteExceptions=true`) |
 
-```properties
-log4j.appender.FILE=org.apache.log4j.RollingFileAppender
-log4j.appender.FILE.File=logs/app.log
-log4j.appender.FILE.MaxFileSize=10MB
-log4j.appender.FILE.MaxBackupIndex=5
+```xml
+<Console name="CONSOLE" target="SYSTEM_OUT">
+    <PatternLayout pattern="${consolePattern}"/>
+</Console>
 ```
 
-Size-based rolling: `app.log` → `app.log.1` … `app.log.5`. The path is relative to the working directory.
-Same pattern as the console, but with the full logger name (`%c`).
-
-```properties
-log4j.appender.DB=com.example.logdemo.logging.DatabaseLogAppender
-log4j.appender.DB.Threshold=WARN
-log4j.appender.DB.TableName=app_log
+```xml
+<RollingFile name="FILE" fileName="logs/app.log" filePattern="logs/app.log.%i">
+    <PatternLayout pattern="${filePattern}"/>
+    <Policies>
+        <SizeBasedTriggeringPolicy size="10 MB"/>
+    </Policies>
+    <DefaultRolloverStrategy max="5"/>
+</RollingFile>
 ```
 
-The custom appender. Log4j instantiates the class with its no-arg constructor and calls `setThreshold` and
-`setTableName` by reflection (JavaBeans naming: `TableName` → `setTableName`).
+Size-based rolling, as before: `app.log` → `app.log.1` … `app.log.5`. Unlike Log4j 1, `filePattern` is mandatory;
+`%i` is the backup index.
 
-```properties
-log4j.logger.com.example.logdemo=DEBUG
-log4j.logger.org.springframework=INFO
-log4j.logger.org.hibernate=WARN
-log4j.logger.com.zaxxer.hikari=INFO
-log4j.logger.org.flywaydb=INFO
+```xml
+<DatabaseLog name="DB" tableName="app_log">
+    <ThresholdFilter level="WARN" onMatch="ACCEPT" onMismatch="DENY"/>
+</DatabaseLog>
 ```
 
-Per-package levels. Our code logs at DEBUG and above; Hibernate is quieted to WARN.
+The custom appender. `DatabaseLog` is the **plugin name** from `@Plugin(name = "DatabaseLog")`, not a class name.
+`name` and `tableName` are passed to the `@PluginFactory` method; the nested `ThresholdFilter` arrives through
+`@PluginElement("Filter")`. This replaces Log4j 1's `Threshold=WARN`.
+
+```xml
+<Loggers>
+    <Logger name="com.example.logdemo" level="DEBUG"/>
+    ...
+    <Root level="INFO">
+        <AppenderRef ref="CONSOLE"/>
+        <AppenderRef ref="FILE"/>
+        <AppenderRef ref="DB"/>
+    </Root>
+</Loggers>
+```
+
+Same levels as before. Appenders hang off the root; additivity is on by default, as in Log4j 1.
 
 ### Which events end up where
+
+Unchanged from `main`:
 
 | Event | CONSOLE | FILE | DB |
 |---|:-:|:-:|:-:|
@@ -118,34 +133,47 @@ Per-package levels. Our code logs at DEBUG and above; Hibernate is quieted to WA
 | any WARN/ERROR during startup (before bind) | ✓ | ✓ | dropped |
 | `org.hibernate` INFO | - | - | - |
 
-## MDC
+## MDC / ThreadContext
 
-Code uses `org.slf4j.MDC`. With `slf4j-log4j12`, SLF4J's MDC delegates to `org.apache.log4j.MDC`, so:
+Code still uses `org.slf4j.MDC`. With `log4j-slf4j-impl`, SLF4J's MDC delegates to Log4j 2's `ThreadContext`:
 
-- PatternLayout reads it with `%X{traceId}`.
-- The custom appender reads it with `event.getMDC("traceId")`.
+- `PatternLayout` reads it with `%X{traceId}` (same syntax as before).
+- The custom appender reads it with `event.getContextData().getValue("traceId")` (was `event.getMDC("traceId")`).
 
-`DemoRunner` sets `traceId` at the start of its run and removes it in `finally`. Always remove MDC keys you set;
-threads are reused in pools and stale values leak into unrelated log lines.
+## Who logs through what
+
+| Source | API | Reaches Log4j 2 through |
+|---|---|---|
+| our code, HikariCP, Flyway | SLF4J | `log4j-slf4j-impl` |
+| Spring Framework / Boot | `spring-jcl` | detects `log4j-api` and uses it directly |
+| Hibernate | JBoss Logging | detects `log4j-api` and uses it directly |
+| PostgreSQL JDBC driver | `java.util.logging` | `jul-to-slf4j`: Boot installs `SLF4JBridgeHandler`, then SLF4J → Log4j 2 |
 
 ## The custom appender in short
 
-See the [class reference](classes.md#loggingdatabaselogappender) for the full description. The Log4j 1 contract it
-implements:
+See the [class reference](classes.md#loggingdatabaselogappender) for details.
 
-| Log4j 1 API | Our implementation |
+| Log4j 2 API | Our implementation |
 |---|---|
-| `extends AppenderSkeleton` | inherits threshold, filters, error handler, layout, `closed` |
-| `protected void append(LoggingEvent)` | one JDBC insert |
-| `public boolean requiresLayout()` | `false` |
-| `public void close()` | sets `closed = true`, forgets the `DataSource` |
-| JavaBeans setters | `setTableName` (config), `setDataSource` (Spring) |
-| `errorHandler.error(...)` | reports SQL failures without throwing |
+| `@Plugin(name = "DatabaseLog", category = "Core", elementType = "appender")` | registers `<DatabaseLog>` |
+| `@PluginFactory createAppender(name, tableName, ignoreExceptions, filter, layout)` | validates the table name, builds the appender |
+| `extends AbstractAppender` | inherits filter, layout, lifecycle (`start`/`stop`), error handler |
+| `public void append(LogEvent)` | one JDBC insert |
+| `stop(timeout, unit)` | forgets the `DataSource` |
+| `error(msg, event, e)` + `ignoreExceptions()` | reports SQL failures; throws `AppenderLoggingException` only if `ignoreExceptions=false` |
 
-## Known limitations (intentional, they are migration material)
+Log4j discovers the plugin through
+`target/classes/META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat`, generated at compile
+time by the `PluginProcessor` annotation processor in `log4j-core`. If that file is missing (annotation processing
+disabled), Log4j reports `Error processing element DatabaseLog` and the DB appender silently does not exist.
 
-- Log4j 1.2.17 is end-of-life (2015) and has known CVEs (e.g. CVE-2019-17571 in `SocketServer`,
-  CVE-2021-4104 in `JMSAppender`, CVE-2022-23305 in `JDBCAppender`). This project does not use the affected
-  classes, but they are on the classpath.
-- No async logging: the DB appender inserts on the caller's thread.
-- Startup WARNs never reach the database.
+## Reconfiguration
+
+Log4j 2 builds **new appender instances** each time it reconfigures (a file change with `monitorInterval`, JMX,
+`LoggerContext.setConfiguration(...)`). `DatabaseLogAppenderBinder` registers a `PropertyChangeListener` on the
+`LoggerContext` and hands the `DataSource` to the new `DatabaseLogAppender` as well. Without it, database logging
+would stop silently after the first reload. `DatabaseLogAppenderIntegrationTest.keepsWritingAfterLog4jReconfiguration`
+covers this.
+
+To reload the config file automatically, add `monitorInterval="30"` (seconds) to `<Configuration>`. The binder
+already handles it.

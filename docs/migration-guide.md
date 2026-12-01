@@ -3,6 +3,10 @@
 This is the plan for the `log4j2-migration` branch, written against this codebase. The same steps apply to the
 real project. **Only logging changes**: Spring Boot stays 2.7.18, Java stays 8.
 
+> **Status: done** on `log4j2-migration`. The diff is at
+> [main...log4j2-migration](https://github.com/klagrida/log4j-migration/compare/main...log4j2-migration).
+> What turned out differently from the plan is listed in [What actually happened](#what-actually-happened).
+
 ## Overview
 
 ```mermaid
@@ -161,7 +165,7 @@ The most important change. Log4j 2 has no `AppenderSkeleton`, no JavaBeans sette
 | `requiresLayout()` | gone; layout is optional, passed to the constructor |
 | `close()` | `stop(long timeout, TimeUnit unit)`; call `setStopping()` / `setStopped()` |
 | `setThreshold()` | `Filter` (from config) |
-| `errorHandler.error(msg, e, ErrorCode.WRITE_FAILURE, event)` | `error(msg, event, e)`; if `!ignoreExceptions()` throw `AppenderLoggingException` |
+| `errorHandler.error(msg, e, ErrorCode.WRITE_FAILURE, event)` | `error(msg, event, e)`; if `!ignoreExceptions()` throw `org.apache.logging.log4j.core.appender.AppenderLoggingException` |
 | `event.getTimeStamp()` | `event.getTimeMillis()` (or `getInstant()`) |
 | `event.getLevel().toString()` | `event.getLevel().name()` |
 | `event.getLoggerName()` | `event.getLoggerName()` |
@@ -269,7 +273,7 @@ and that is a bug.
 | our code, Hikari, Flyway | SLF4J | `log4j-slf4j-impl` ✓ |
 | Spring | `spring-jcl` | detects Log4j 2 API directly ✓ |
 | Hibernate | JBoss Logging | detects Log4j 2 API directly ✓ |
-| PostgreSQL driver | JUL | `log4j-jul` is on the classpath; Boot installs the bridge ✓ |
+| PostgreSQL driver | JUL | `jul-to-slf4j`: Boot installs `SLF4JBridgeHandler`, then SLF4J → Log4j 2 ✓ |
 | libraries calling `org.apache.log4j.*` | Log4j 1 API | need `log4j-1.2-api` (none in this project) |
 
 ## Alternative: the bridge-only route (not recommended here)
@@ -286,6 +290,32 @@ is the real fix, and it is what this branch does.
 - [ ] `log4j.properties` deleted, `log4j2-spring.xml` added
 - [ ] `LoggingSystem=none` removed from `Application` and Surefire
 - [ ] `Log4j2Plugins.dat` present in `target/classes/META-INF/...`
-- [ ] all 12 tests green (only `LoggingBackendTest` and `DatabaseLogAppenderTest` rewritten)
+- [ ] all original tests green (only `LoggingBackendTest` and `DatabaseLogAppenderTest` rewritten)
 - [ ] CI smoke job green: console, `logs/app.log` and `app_log` rows as before
 - [ ] log line format compared with `main` (date format!) if anything parses the logs
+
+## What actually happened
+
+Notes from doing the migration on this codebase, in order:
+
+1. **The dependency swap was clean.** After step 1, `mvn dependency:tree` showed only `log4j-api`, `log4j-core`,
+   `log4j-slf4j-impl`, `log4j-jul` (2.17.2) and `jul-to-slf4j`. No library in this project pulled `log4j:log4j`
+   transitively, so no `log4j-1.2-api` was needed. Expect this to be different in the real project.
+2. **Compile error: wrong package for `AppenderLoggingException`.** It lives in
+   `org.apache.logging.log4j.core.appender`, not `org.apache.logging.log4j.core`. That was the only compile error.
+3. **The plugin index was generated without any extra configuration.** `Log4j2Plugins.dat` appeared in
+   `target/classes/META-INF/...` as soon as `log4j-core` was on the compile classpath.
+4. **`LoggingBackendTest` had to become a Spring test.** With `log4j2-spring.xml`, Log4j outside a Spring
+   context only has Boot's placeholder configuration, so "is the config loaded with all appenders?" can only be
+   checked with Boot running. It also gained `springBootManagesLog4j2` and `log4j1IsNotOnTheClasspath`.
+5. **`CustomerServiceTest` and the four existing `DatabaseLogAppenderIntegrationTest` tests passed unchanged**
+   (one test method was renamed because its name mentioned `log4j.properties`). Threshold, MDC, message
+   formatting and stack traces behave as before.
+6. **The reconfiguration trap is real.** A new test reloads the configuration the way `monitorInterval` does.
+   It gets a new `DB` appender instance. With the binder's listener removed, the test fails with 0 rows in
+   `app_log`; with the listener, it passes.
+7. **Output is identical to `main`.** Running the JAR against PostgreSQL gave the same console lines (`%d{DEFAULT}`
+   keeps the Log4j 1 date format), the same 66 lines in `logs/app.log` and the same single WARN row in `app_log`.
+   There was no StatusLogger noise at startup.
+
+Result: 16 tests (12 original + 4 new), all green on Java 8 and 17, CI smoke job green.

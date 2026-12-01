@@ -3,13 +3,13 @@
 ## Strategy
 
 The point of this project is to see what breaks during a logging migration, so tests check **real behaviour**:
-real PostgreSQL, the real `log4j.properties`, logging through the SLF4J API exactly like application code.
+real PostgreSQL, the real `log4j2-spring.xml`, logging through the SLF4J API exactly like application code.
 No mocks of the logging framework or the database.
 
 | Level | Classes | Spring context | Database |
 |---|---|:-:|:-:|
-| Unit | `DatabaseLogAppenderTest`, `LoggingBackendTest` | - | - |
-| Integration | `CustomerServiceTest`, `DatabaseLogAppenderIntegrationTest` | ✓ | embedded PostgreSQL |
+| Unit | `DatabaseLogAppenderTest` | - | - |
+| Integration | `CustomerServiceTest`, `DatabaseLogAppenderIntegrationTest`, `LoggingBackendTest` | ✓ | embedded PostgreSQL |
 | Smoke (CI only) | the packaged JAR | full app | `postgres:15` container |
 
 Per-test descriptions are in the [class reference](classes.md#test-code).
@@ -37,19 +37,21 @@ mvn test -Dtest='CustomerServiceTest#rejects*'
 
 Requirements: JDK 8 or newer (on 9+ the code is compiled with `--release 8`), Maven 3.6+. No database to install.
 
-Expected result on `main`: 12 tests, 0 failures.
+Expected result: 16 tests, 0 failures on this branch (12 on `main`).
 
-## What the tests protect during the migration
+## What the tests protect
 
 | If this breaks... | ...this test fails |
 |---|---|
-| SLF4J no longer bound to the intended backend | `LoggingBackendTest.slf4jIsBoundToLog4j1` (rewrite it for Log4j 2) |
-| config file not loaded, appender missing | `LoggingBackendTest.log4jPropertiesIsLoadedWithAllAppenders`, `appenderFromLog4jPropertiesIsBoundToSpringDataSource` |
+| SLF4J no longer bound to Log4j 2 | `LoggingBackendTest.slf4jIsBoundToLog4j2` |
+| Boot not managing logging (e.g. `LoggingSystem=none` back) | `LoggingBackendTest.springBootManagesLog4j2` |
+| config file not loaded, plugin not found, appender missing | `LoggingBackendTest.log4j2SpringXmlIsLoadedWithAllAppenders`, `appenderFromLoggingConfigIsBoundToSpringDataSource` |
 | threshold lost in the new config | `storesWarnAndErrorButNotBelowThreshold`, `rejectsDuplicate...` (expects exactly 1 row) |
 | MDC not carried to the appender | `storesAllEventFields`, `rejectsDuplicate...` (`trace_id`) |
 | exception not passed to the appender | `storesAllEventFields` (`stack_trace`) |
 | message formatting changed | `storesAllEventFields` (`Payment 42 failed`) |
-| Logback reappears | `logbackIsNotOnTheClasspath` + enforcer rule |
+| Logback or Log4j 1 reappears | `logbackIsNotOnTheClasspath`, `log4j1IsNotOnTheClasspath` + enforcer rule |
+| DB logging stops after a Log4j reconfiguration | `DatabaseLogAppenderIntegrationTest.keepsWritingAfterLog4jReconfiguration` |
 
 ## GitHub Actions (`.github/workflows/ci.yml`)
 
@@ -86,8 +88,8 @@ Runs only when both test jobs pass. It treats the app as a black box:
    - `app_log` has no INFO/DEBUG/TRACE rows → threshold works.
 4. Uploads the console output and `logs/` as the `smoke-logs` artifact.
 
-This job catches problems unit tests cannot: packaging (the Boot fat JAR), the `LoggingSystem` property set in
-`main()`, a config file missing from the JAR, and a different PostgreSQL major version.
+This job catches problems unit tests cannot: packaging (the Boot fat JAR, including the `Log4j2Plugins.dat` plugin
+index), Boot's logging initialisation in a real `java -jar` run, a config file missing from the JAR, and a different PostgreSQL major version.
 
 ### Reading a failed run
 
