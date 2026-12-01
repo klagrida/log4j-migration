@@ -221,7 +221,7 @@ ApplicationRunner registerDbAppender(DataSource dataSource) {
 
 | Pros | Cons |
 |---|---|
-| The appender gets its `DataSource` immediately: no binder class | **Every reconfiguration throws it away.** Boot's own logging init, `monitorInterval` reloads and JMX build a new `Configuration` from the file, and appenders added in code are not in it. You would have to rebuild and re-add the whole appender, which is the same trap the binder handles, only worse |
+| The appender gets its `DataSource` immediately: no binder class | **Every later reconfiguration throws it away.** `monitorInterval` reloads, JMX and `LoggerContext.reconfigure()` build a new `Configuration` from the file, and appenders added in code are not in it (the same happens if you register it before Boot has loaded `log4j2-spring.xml`). You would have to rebuild and re-add the whole appender, which is the same trap the binder handles, only worse |
 | | Logging setup is split between XML and Java; the file no longer tells the full story |
 | | Nothing in the config shows that database logging exists |
 
