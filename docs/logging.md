@@ -142,6 +142,62 @@ implements:
 | JavaBeans setters | `setTableName` (config), `setDataSource` (Spring) |
 | `errorHandler.error(...)` | reports SQL failures without throwing |
 
+## Declaring the DB appender: config file or code?
+
+Declaring `DB` in `log4j.properties` is **not required**: Log4j 1 also accepts appenders attached from Java code.
+This project keeps it in the config file on purpose. The three options:
+
+### 1. In the config file (what this project does)
+
+```properties
+log4j.rootLogger=INFO, CONSOLE, FILE, DB
+log4j.appender.DB=com.example.logdemo.logging.DatabaseLogAppender
+log4j.appender.DB.Threshold=WARN
+log4j.appender.DB.TableName=app_log
+```
+
+| Pros | Cons |
+|---|---|
+| All logging setup is in one file: ops can see the DB appender, change its threshold, or turn it off without a code change | Log4j creates the appender **before** Spring exists, so it needs `DatabaseLogAppenderBinder` to receive the `DataSource` later |
+| Same levels and threshold mechanics as `CONSOLE` and `FILE` | Events logged before the bind are dropped |
+| Maps 1:1 to `<DatabaseLog>` in `log4j2-spring.xml` during the migration | |
+| Covered by `log4jPropertiesIsLoadedWithAllAppenders` | |
+
+### 2. Attached from code (a Spring bean)
+
+```java
+@Bean
+ApplicationRunner registerDbAppender(DataSource dataSource) {
+    return args -> {
+        DatabaseLogAppender appender = new DatabaseLogAppender();
+        appender.setName("DB");
+        appender.setTableName("app_log");
+        appender.setThreshold(Level.WARN);
+        appender.setDataSource(dataSource);
+        appender.activateOptions();
+        Logger.getRootLogger().addAppender(appender);
+    };
+}
+```
+
+| Pros | Cons |
+|---|---|
+| The appender gets its `DataSource` immediately: no binder class | **A reconfiguration removes it.** When `PropertyConfigurator` configures a logger again (`configureAndWatch` reloads, `LogManager.resetConfiguration()`, a JMX call), it calls `removeAllAppenders()` on it first, and the code-added appender is not in the file |
+| | Logging setup is split between the properties file and Java; the file no longer tells the full story |
+| | **More migration work**: the registration code uses the Log4j 1 API (`Logger.getRootLogger().addAppender`) and has to be rewritten for Log4j 2 too, where reconfigurations are more frequent |
+
+### 3. Log4j 1's built-in `JDBCAppender`
+
+`org.apache.log4j.jdbc.JDBCAppender` exists, but it is not an option: it builds the SQL statement by running the
+`PatternLayout` over the event, so log messages end up inside the SQL text (**CVE-2022-23305**, SQL injection),
+and it opens connections with `DriverManager` instead of using a `DataSource`. Its own Javadoc says it may be
+replaced. A custom appender with a `PreparedStatement`, like this one, is the safe way on Log4j 1.
+
+### Recommendation
+
+Keep it in the config file. The only extra work is the binder, and declaring it in config is also what makes the
+migration a straight translation (`log4j.appender.DB=...` → `<DatabaseLog name="DB">`).
+
 ## Known limitations (intentional, they are migration material)
 
 - Log4j 1.2.17 is end-of-life (2015) and has known CVEs (e.g. CVE-2019-17571 in `SocketServer`,

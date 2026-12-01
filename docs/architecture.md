@@ -102,5 +102,6 @@ below the `DB` appender's threshold, so `append()` is never called.
 | Appender uses its own pooled connection, autocommit | A log row survives even if the business transaction that logged it rolls back. |
 | Re-entrancy guard (`ThreadLocal`) in the appender | If Hikari or the JDBC driver logs a WARN while we are inserting, we would recurse forever. |
 | Table name validated as an SQL identifier | It is concatenated into the `INSERT`; validation rules out SQL injection through config. |
+| DB appender declared in `log4j.properties`, not attached from code | Keeps all logging setup visible and configurable in one file, survives reconfiguration, and translates 1:1 to Log4j 2. See [config file or code?](logging.md#declaring-the-db-appender-config-file-or-code) |
 | Flyway owns the schema, Hibernate only validates | `app_log` is not a JPA entity, and the schema should be explicit. |
 | Non-web app (`CommandLineRunner`) | Keeps the logging output focused; nothing in the migration depends on a web layer. |
