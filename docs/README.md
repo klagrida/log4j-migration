@@ -1,14 +1,17 @@
 # Documentation
 
+> This is the documentation of the **`log4j2-migration`** branch. The Log4j 1 version lives on
+> [`main`](https://github.com/klagrida/log4j-migration/tree/main/docs).
+
 Developer documentation for **log4j-migration-demo**, a small Spring Boot app built to practise migrating from
-Log4j 1.x to Log4j 2 in a setup close to a real project (SLF4J, `log4j.properties`, a custom `AppenderSkeleton`
+Log4j 1.x to Log4j 2 in a setup close to a real project (SLF4J, `log4j.properties` → `log4j2-spring.xml`, a custom `AppenderSkeleton`
 appender, JPA on PostgreSQL).
 
 | Document | What it covers |
 |---|---|
 | [Architecture](architecture.md) | Components, startup sequence, how a log call travels to console / file / database |
 | [Class reference](classes.md) | Every main and test class: responsibility, collaborators, key methods |
-| [Logging setup](logging.md) | Dependencies, `log4j.properties` line by line, the custom appender, MDC, Boot workarounds |
+| [Logging setup](logging.md) | Dependencies, `log4j2-spring.xml` line by line, the custom plugin appender, MDC |
 | [Database](database.md) | Schema, Flyway migration, JPA mapping, the `app_log` table |
 | [Testing & CI](testing.md) | Test strategy, embedded PostgreSQL, each test class, the GitHub Actions workflow |
 | [Migration guide](migration-guide.md) | What has to change for Log4j 2, file by file, and the traps to watch for |
@@ -18,8 +21,8 @@ appender, JPA on PostgreSQL).
 | Branch | Spring Boot | Java | Logging backend | Config file |
 |---|---|---|---|---|
 | `main` | 2.7.18 | 8 | Log4j 1.2.17 via `slf4j-log4j12` | `log4j.properties` |
-| `log4j2-migration` | 2.7.18 | 8 | Log4j 2 via `spring-boot-starter-log4j2` | `log4j2.xml` |
-| `boot4-upgrade` | 4.x | 17+ | Log4j 2 | `log4j2.xml` |
+| `log4j2-migration` | 2.7.18 | 8 | Log4j 2.17.2 via `spring-boot-starter-log4j2` | `log4j2-spring.xml` |
+| `boot4-upgrade` | 4.2.0 | 17+ | Log4j 2.26.1 | `log4j2-spring.xml` |
 
 Only the logging changes between `main` and `log4j2-migration`, so any failure on that branch is a logging
 problem, not a Spring problem.
@@ -29,9 +32,9 @@ problem, not a Spring problem.
 ```
 .
 ├── .github/workflows/ci.yml                 # tests on Java 8/17 + smoke test of the JAR
-├── pom.xml                                  # Boot 2.7 parent, Logback excluded, Log4j 1 added
+├── pom.xml                                  # Boot 2.7 parent, Logback excluded, spring-boot-starter-log4j2
 ├── src/main/java/com/example/logdemo/
-│   ├── Application.java                     # entry point, disables Boot's logging system
+│   ├── Application.java                     # entry point
 │   ├── DemoRunner.java                      # CommandLineRunner that produces sample logs
 │   ├── customer/
 │   │   ├── Customer.java                    # JPA entity
@@ -39,11 +42,11 @@ problem, not a Spring problem.
 │   │   ├── CustomerService.java             # business logic, logs via SLF4J
 │   │   └── DuplicateCustomerException.java
 │   └── logging/
-│       ├── DatabaseLogAppender.java         # custom Log4j 1 appender (AppenderSkeleton): inserts events with an id
+│       ├── DatabaseLogAppender.java         # custom Log4j 2 appender (@Plugin, AbstractAppender): inserts events with an id
 │       └── DataSourceConnector.java         # gives the appender Spring's DataSource
 ├── src/main/resources/
 │   ├── application.properties
-│   ├── log4j.properties
+│   ├── log4j2-spring.xml
 │   └── db/migration/V1__init.sql
 └── src/test/java/com/example/logdemo/
     ├── customer/CustomerServiceTest.java
