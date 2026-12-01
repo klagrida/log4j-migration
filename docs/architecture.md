@@ -110,6 +110,7 @@ An INFO call stops at step 6: the `ThresholdFilter` returns `DENY`, so `append()
 | Appender uses its own pooled connection, autocommit | A log row survives even if the business transaction that logged it rolls back. |
 | Re-entrancy guard (`ThreadLocal`) in the appender | If Hikari or the JDBC driver logs a WARN while we are inserting, we would recurse. Log4j 2's own check only prints a status warning. |
 | Table name validated as an SQL identifier | It is concatenated into the `INSERT`; validation rules out SQL injection through config. |
+| DB appender declared in `log4j2-spring.xml`, not added from code | Keeps all logging setup visible and configurable in one file. Appenders added from code are lost on every reconfiguration. See [config file or code?](logging.md#declaring-the-db-appender-config-file-or-code) |
 | `log4j2-spring.xml`, not `log4j2.xml` | Loaded once, by Boot; `logging.level.*` and Spring profiles work. |
 | `%d{DEFAULT}` instead of `%d{ISO8601}` | Keeps log lines byte-identical to the Log4j 1 format. |
 | Flyway owns the schema, Hibernate only validates | `app_log` is not a JPA entity, and the schema should be explicit. |
