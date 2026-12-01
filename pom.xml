@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>2.7.18</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
@@ -16,11 +16,11 @@
     <version>1.0.0-SNAPSHOT</version>
     <packaging>jar</packaging>
     <name>log4j-migration-demo</name>
-    <description>Spring Boot 2.7 + Spring Data JPA + PostgreSQL, logging with SLF4J over Log4j 2</description>
+    <description>Spring Boot 4 + Spring Data JPA + PostgreSQL, logging with SLF4J over Log4j 2</description>
 
     <properties>
-        <java.version>1.8</java.version>
-        <embedded-postgres.version>2.0.7</embedded-postgres.version>
+        <java.version>17</java.version>
+        <embedded-postgres.version>2.2.3</embedded-postgres.version>
     </properties>
 
     <dependencies>
@@ -45,9 +45,22 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- Boot 4: Flyway auto-configuration lives in its own module, pulled in by this starter.
+             flyway-core alone no longer runs migrations. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- Flyway 10+: database support is split into modules -->
         <dependency>
             <groupId>org.flywaydb</groupId>
-            <artifactId>flyway-core</artifactId>
+            <artifactId>flyway-database-postgresql</artifactId>
         </dependency>
         <dependency>
             <groupId>org.postgresql</groupId>
@@ -91,6 +104,32 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
+            <!-- Run tests in a non-UTC zone so time zone bugs (e.g. Instant mapping) also show up on UTC CI runners -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>-Duser.timezone=Europe/Paris</argLine>
+                </configuration>
+            </plugin>
+            <!-- JDK 23+ no longer runs annotation processors found on the classpath. Without this, log4j-core's
+                 PluginProcessor does not generate Log4j2Plugins.dat and the <DatabaseLog> appender is CLASS_NOT_FOUND. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.apache.logging.log4j</groupId>
+                            <artifactId>log4j-core</artifactId>
+                            <version>${log4j2.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                    <annotationProcessors>
+                        <processor>org.apache.logging.log4j.core.config.plugins.processor.PluginProcessor</processor>
+                    </annotationProcessors>
+                </configuration>
+            </plugin>
             <!-- Fail the build if Logback, Log4j 1 or a second SLF4J binding sneaks back in -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -111,6 +150,8 @@
                                         <exclude>org.slf4j:slf4j-reload4j</exclude>
                                         <exclude>ch.qos.reload4j:reload4j</exclude>
                                         <exclude>org.apache.logging.log4j:log4j-to-slf4j</exclude>
+                                        <!-- SLF4J 1.x binding: SLF4J 2 ignores it and logs nothing (needs log4j-slf4j2-impl) -->
+                                        <exclude>org.apache.logging.log4j:log4j-slf4j-impl</exclude>
                                     </excludes>
                                 </bannedDependencies>
                             </rules>
@@ -120,17 +161,4 @@
             </plugin>
         </plugins>
     </build>
-
-    <profiles>
-        <!-- When building on JDK 9+, compile against the real Java 8 API -->
-        <profile>
-            <id>release-8</id>
-            <activation>
-                <jdk>[9,)</jdk>
-            </activation>
-            <properties>
-                <maven.compiler.release>8</maven.compiler.release>
-            </properties>
-        </profile>
-    </profiles>
 </project>

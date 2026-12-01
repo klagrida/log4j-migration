@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        java: ["8", "17"]
+        java: ["17", "21", "25"]
     steps:
       - uses: actions/checkout@v5
 
@@ -44,7 +44,7 @@ jobs:
     needs: test
     services:
       postgres:
-        image: postgres:15
+        image: postgres:17
         env:
           POSTGRES_DB: logdemo
           POSTGRES_USER: logdemo
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "8"
+          java-version: "17"
           cache: maven
 
       - name: Package
@@ -83,7 +83,7 @@ jobs:
           grep -E "INFO .*CustomerService .*Registered customer" app-output.log
           echo "--- rolling file appender wrote logs/app.log"
           grep -E "WARN .*Rejected duplicate registration" logs/app.log
-          echo "--- custom AppenderSkeleton appender wrote the WARN to PostgreSQL"
+          echo "--- custom DatabaseLog appender wrote the WARN to PostgreSQL"
           rows=$(psql -h localhost -U logdemo -d logdemo -tAc \
             "select count(*) from app_log where level = 'WARN' and logger = 'com.example.logdemo.customer.CustomerService' and trace_id is not null and stack_trace like '%DuplicateCustomerException%'")
           echo "matching app_log rows: $rows"

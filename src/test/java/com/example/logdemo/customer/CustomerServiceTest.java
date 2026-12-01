@@ -2,7 +2,13 @@ package com.example.logdemo.customer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 
@@ -43,6 +49,24 @@ class CustomerServiceTest extends PostgresIntegrationTest {
                 .extracting(Customer::getName)
                 .isEqualTo("Jane Doe");
         assertThat(jdbc.queryForObject("select count(*) from customer", Integer.class)).isEqualTo(1);
+    }
+
+    /**
+     * Hibernate 5 (Boot 2.7) stored Instant in a {@code timestamp} column as JVM local time, Hibernate 6+ as UTC.
+     * Rows written before the Boot 4 upgrade must still mean the same thing, so the old mapping is kept.
+     * Surefire runs tests in Europe/Paris, so this fails on a UTC CI runner too if the mapping changes.
+     */
+    @Test
+    void storesCreatedAtInJvmLocalTimeLikeBeforeTheBoot4Upgrade() {
+        assertThat(ZoneId.systemDefault().getRules().getOffset(Instant.now())).isNotEqualTo(ZoneOffset.UTC);
+
+        Customer saved = customerService.register("Jane Doe", "jane@example.com");
+
+        LocalDateTime stored = jdbc.queryForObject("select created_at from customer", LocalDateTime.class);
+        assertThat(stored).isCloseTo(LocalDateTime.ofInstant(saved.getCreatedAt(), ZoneId.systemDefault()),
+                within(1, ChronoUnit.MILLIS));
+        assertThat(customerService.findByEmail("jane@example.com").get().getCreatedAt())
+                .isCloseTo(saved.getCreatedAt(), within(1, ChronoUnit.MILLIS));
     }
 
     @Test
