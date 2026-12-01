@@ -16,14 +16,10 @@
     <version>1.0.0-SNAPSHOT</version>
     <packaging>jar</packaging>
     <name>log4j-migration-demo</name>
-    <description>Spring Boot 2.7 + Spring Data JPA + PostgreSQL, logging with SLF4J over Log4j 1.x</description>
+    <description>Spring Boot 2.7 + Spring Data JPA + PostgreSQL, logging with SLF4J over Log4j 2</description>
 
     <properties>
         <java.version>1.8</java.version>
-        <!-- Log4j 1.x: the setup we are going to migrate away from -->
-        <log4j.version>1.2.17</log4j.version>
-        <!-- last slf4j-log4j12 that binds to log4j:log4j (later 1.7.x relocate to slf4j-reload4j) -->
-        <slf4j-log4j12.version>1.7.32</slf4j-log4j12.version>
         <embedded-postgres.version>2.0.7</embedded-postgres.version>
     </properties>
 
@@ -59,20 +55,14 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- Logging: SLF4J API -> slf4j-log4j12 binding -> Log4j 1.2.17 -->
+        <!-- Logging: SLF4J API -> log4j-slf4j-impl -> Log4j 2 (version managed by Boot: log4j2.version) -->
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
         </dependency>
         <dependency>
-            <groupId>org.slf4j</groupId>
-            <artifactId>slf4j-log4j12</artifactId>
-            <version>${slf4j-log4j12.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>log4j</groupId>
-            <artifactId>log4j</artifactId>
-            <version>${log4j.version}</version>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-log4j2</artifactId>
         </dependency>
 
         <!-- Tests run against a real PostgreSQL (embedded binaries, no Docker needed) -->
@@ -101,17 +91,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <configuration>
-                    <systemPropertyVariables>
-                        <!-- Boot has no Log4j 1 support: let Log4j 1 configure itself from log4j.properties -->
-                        <org.springframework.boot.logging.LoggingSystem>none</org.springframework.boot.logging.LoggingSystem>
-                    </systemPropertyVariables>
-                </configuration>
-            </plugin>
-            <!-- Fail the build if Logback or a second SLF4J binding sneaks back in -->
+            <!-- Fail the build if Logback, Log4j 1 or a second SLF4J binding sneaks back in -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-enforcer-plugin</artifactId>
@@ -126,9 +106,11 @@
                                 <bannedDependencies>
                                     <excludes>
                                         <exclude>ch.qos.logback:*</exclude>
-                                        <exclude>org.apache.logging.log4j:log4j-core</exclude>
+                                        <exclude>log4j:log4j</exclude>
+                                        <exclude>org.slf4j:slf4j-log4j12</exclude>
+                                        <exclude>org.slf4j:slf4j-reload4j</exclude>
+                                        <exclude>ch.qos.reload4j:reload4j</exclude>
                                         <exclude>org.apache.logging.log4j:log4j-to-slf4j</exclude>
-                                        <exclude>org.apache.logging.log4j:log4j-slf4j-impl</exclude>
                                     </excludes>
                                 </bannedDependencies>
                             </rules>

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Log4j 2 configuration, loaded by Spring Boot's Log4J2LoggingSystem (the "-spring" suffix means Boot loads it
+  once the Spring Environment is ready, instead of Log4j loading it on its own at class-load time).
+  Migrated from log4j.properties - see docs/migration-guide.md for the line-by-line mapping.
+-->
+<Configuration status="WARN">
+    <Properties>
+        <!-- %d{DEFAULT} = "yyyy-MM-dd HH:mm:ss,SSS", same as Log4j 1's %d{ISO8601}. Log4j 2's ISO8601 adds a 'T'. -->
+        <Property name="consolePattern">%d{DEFAULT} %-5p [%t] %c{1} [%X{traceId}] - %m%n</Property>
+        <Property name="filePattern">%d{DEFAULT} %-5p [%t] %c [%X{traceId}] - %m%n</Property>
+    </Properties>
+
+    <Appenders>
+        <Console name="CONSOLE" target="SYSTEM_OUT">
+            <PatternLayout pattern="${consolePattern}"/>
+        </Console>
+
+        <RollingFile name="FILE" fileName="logs/app.log" filePattern="logs/app.log.%i">
+            <PatternLayout pattern="${filePattern}"/>
+            <Policies>
+                <SizeBasedTriggeringPolicy size="10 MB"/>
+            </Policies>
+            <DefaultRolloverStrategy max="5"/>
+        </RollingFile>
+
+        <!-- custom appender (Log4j 2 plugin): WARN and above go to PostgreSQL -->
+        <DatabaseLog name="DB" tableName="app_log">
+            <ThresholdFilter level="WARN" onMatch="ACCEPT" onMismatch="DENY"/>
+        </DatabaseLog>
+    </Appenders>
+
+    <Loggers>
+        <Logger name="com.example.logdemo" level="DEBUG"/>
+        <Logger name="org.springframework" level="INFO"/>
+        <Logger name="org.hibernate" level="WARN"/>
+        <Logger name="com.zaxxer.hikari" level="INFO"/>
+        <Logger name="org.flywaydb" level="INFO"/>
+
+        <Root level="INFO">
+            <AppenderRef ref="CONSOLE"/>
+            <AppenderRef ref="FILE"/>
+            <AppenderRef ref="DB"/>
+        </Root>
+    </Loggers>
+</Configuration>

@@ -5,6 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.sql.Timestamp;
 import java.util.Map;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.Reconfigurable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,7 +39,7 @@ class DatabaseLogAppenderIntegrationTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void appenderFromLog4jPropertiesIsBoundToSpringDataSource() {
+    void appenderFromLoggingConfigIsBoundToSpringDataSource() {
         assertThat(DatabaseLogAppenderBinder.findAppenders())
                 .singleElement()
                 .satisfies(appender -> {
@@ -72,6 +76,25 @@ class DatabaseLogAppenderIntegrationTest extends PostgresIntegrationTest {
                 .startsWith("java.lang.IllegalStateException: card declined")
                 .contains("at " + getClass().getName());
         assertThat(((Timestamp) row.get("logged_at")).getTime()).isGreaterThanOrEqualTo(before - 1000);
+    }
+
+    /**
+     * Log4j 2 replaces all appenders when it reconfigures (this is what monitorInterval does on a file change).
+     * The new DB appender instance must get the DataSource too, otherwise database logging silently stops.
+     */
+    @Test
+    void keepsWritingAfterLog4jReconfiguration() {
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        DatabaseLogAppender before = DatabaseLogAppenderBinder.findAppenders().get(0);
+
+        Configuration reloaded = ((Reconfigurable) context.getConfiguration()).reconfigure();
+        context.setConfiguration(reloaded);
+
+        DatabaseLogAppender after = DatabaseLogAppenderBinder.findAppenders().get(0);
+        assertThat(after).isNotSameAs(before);
+        log.warn("written by the new appender instance");
+        assertThat(jdbc.queryForList("select message from app_log", String.class))
+                .containsExactly("written by the new appender instance");
     }
 
     @Test
