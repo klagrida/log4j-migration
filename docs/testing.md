@@ -1,0 +1,99 @@
+# Testing & CI
+
+## Strategy
+
+The point of this project is to see what breaks during a logging migration, so tests check **real behaviour**:
+real PostgreSQL, the real `log4j.properties`, logging through the SLF4J API exactly like application code.
+No mocks of the logging framework or the database.
+
+| Level | Classes | Spring context | Database |
+|---|---|:-:|:-:|
+| Unit | `DatabaseLogAppenderTest`, `LoggingBackendTest` | - | - |
+| Integration | `CustomerServiceTest`, `DatabaseLogAppenderIntegrationTest` | ✓ | embedded PostgreSQL |
+| Smoke (CI only) | the packaged JAR | full app | `postgres:15` container |
+
+Per-test descriptions are in the [class reference](classes.md#test-code).
+
+## Embedded PostgreSQL
+
+`PostgresIntegrationTest` uses [zonky embedded-postgres](https://github.com/zonkyio/embedded-postgres):
+
+- downloads nothing at test time - the PostgreSQL 14 binaries for Windows, Linux and macOS (x86-64; Apple Silicon runs them via Rosetta) come as Maven
+  dependencies and are extracted to the temp folder on first use;
+- needs **no Docker**, so the same tests run on a developer laptop and in GitHub Actions;
+- one server per JVM (static field), stopped by a shutdown hook;
+- each test truncates the tables it uses in `@BeforeEach` (`truncate ... restart identity`).
+
+All integration tests extend the same base class with the same properties, so Spring caches and reuses **one**
+application context across them. The custom appender is bound once.
+
+## Running
+
+```bash
+mvn verify                                      # everything
+mvn test -Dtest=DatabaseLogAppenderIntegrationTest
+mvn test -Dtest='CustomerServiceTest#rejects*'
+```
+
+Requirements: JDK 8 or newer (on 9+ the code is compiled with `--release 8`), Maven 3.6+. No database to install.
+
+Expected result on `main`: 12 tests, 0 failures.
+
+## What the tests protect during the migration
+
+| If this breaks... | ...this test fails |
+|---|---|
+| SLF4J no longer bound to the intended backend | `LoggingBackendTest.slf4jIsBoundToLog4j1` (rewrite it for Log4j 2) |
+| config file not loaded, appender missing | `LoggingBackendTest.log4jPropertiesIsLoadedWithAllAppenders`, `appenderFromLog4jPropertiesIsBoundToSpringDataSource` |
+| threshold lost in the new config | `storesWarnAndErrorButNotBelowThreshold`, `rejectsDuplicate...` (expects exactly 1 row) |
+| MDC not carried to the appender | `storesAllEventFields`, `rejectsDuplicate...` (`trace_id`) |
+| exception not passed to the appender | `storesAllEventFields` (`stack_trace`) |
+| message formatting changed | `storesAllEventFields` (`Payment 42 failed`) |
+| Logback reappears | `logbackIsNotOnTheClasspath` + enforcer rule |
+
+## GitHub Actions (`.github/workflows/ci.yml`)
+
+Triggers: push to any branch, pull requests, manual (`workflow_dispatch`).
+
+```mermaid
+flowchart LR
+    push([push / PR]) --> t8["test<br/>Java 8"]
+    push --> t17["test<br/>Java 17"]
+    t8 --> smoke["smoke<br/>JAR + postgres:15"]
+    t17 --> smoke
+```
+
+### Job `test` (matrix Java 8 and 17)
+
+1. Checkout, set up Temurin JDK with Maven cache.
+2. `mvn -B -ntp verify`: compile, enforcer rule, all tests on embedded PostgreSQL.
+3. Upload `target/surefire-reports/` as an artifact (always, also on failure).
+
+Java 17 is there so problems for the later `boot4-upgrade` branch show up early.
+
+### Job `smoke`
+
+Runs only when both test jobs pass. It treats the app as a black box:
+
+1. Starts a `postgres:15` service container (`logdemo`/`logdemo`, health-checked with `pg_isready`).
+2. `mvn -DskipTests package`, then `java -jar` with `DB_URL`/`DB_USER`/`DB_PASSWORD` (120 s timeout).
+   `DemoRunner` registers a customer and a duplicate, then the app exits.
+3. Checks:
+   - console output contains the INFO `Registered customer` line → `CONSOLE` appender works;
+   - `logs/app.log` contains the WARN → `FILE` appender works;
+   - `app_log` has a WARN row from `CustomerService` with a `trace_id` and a stack trace containing
+     `DuplicateCustomerException` → custom appender + MDC + throwable work;
+   - `app_log` has no INFO/DEBUG/TRACE rows → threshold works.
+4. Uploads the console output and `logs/` as the `smoke-logs` artifact.
+
+This job catches problems unit tests cannot: packaging (the Boot fat JAR), the `LoggingSystem` property set in
+`main()`, a config file missing from the JAR, and a different PostgreSQL major version.
+
+### Reading a failed run
+
+```bash
+gh run list -R klagrida/log4j-migration
+gh run view <run-id> --log-failed
+gh run download <run-id> -n smoke-logs          # console + logs/app.log
+gh run download <run-id> -n surefire-reports-java-8
+```

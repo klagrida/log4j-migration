@@ -8,6 +8,10 @@ A small Spring Boot app used as a sandbox for migrating **Log4j 1.x → Log4j 2*
 | `log4j2-migration` (next) | 2.7.18 | 8 | SLF4J → **Log4j 2** (`spring-boot-starter-log4j2`), `log4j2.xml` |
 | `boot4-upgrade` (later) | 4.x | 17+ | Log4j 2 |
 
+📖 **Full documentation in [`docs/`](docs/README.md)**: [architecture](docs/architecture.md) ·
+[class reference](docs/classes.md) · [logging setup](docs/logging.md) · [database](docs/database.md) ·
+[testing & CI](docs/testing.md) · [migration guide](docs/migration-guide.md)
+
 ## What's in it
 
 - Spring Data JPA + Hibernate on PostgreSQL, schema managed by Flyway (`src/main/resources/db/migration`).
