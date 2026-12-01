@@ -45,6 +45,7 @@ class LoggingBackendTest extends PostgresIntegrationTest {
         assertThat(config.getAppenders().get("CONSOLE")).isInstanceOf(ConsoleAppender.class);
         assertThat(config.getAppenders().get("FILE")).isInstanceOf(RollingFileAppender.class);
         assertThat(config.getAppenders().get("DB")).isInstanceOf(DatabaseLogAppender.class);
+        assertThat(((DatabaseLogAppender) config.getAppenders().get("DB")).getIdKey()).isEqualTo("traceId");
         assertThat(config.getLoggerConfig("com.example.logdemo").getLevel()).isEqualTo(Level.DEBUG);
     }
 

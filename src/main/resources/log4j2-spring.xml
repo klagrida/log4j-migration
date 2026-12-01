@@ -24,10 +24,9 @@
             <DefaultRolloverStrategy max="5"/>
         </RollingFile>
 
-        <!-- custom appender (Log4j 2 plugin): WARN and above go to PostgreSQL -->
-        <DatabaseLog name="DB" tableName="app_log">
-            <ThresholdFilter level="WARN" onMatch="ACCEPT" onMismatch="DENY"/>
-        </DatabaseLog>
+        <!-- custom appender (Log4j 2 plugin): events with an MDC traceId go to PostgreSQL;
+             events without a traceId are ignored by this appender (they are still in CONSOLE and FILE) -->
+        <DatabaseLog name="DB" idKey="traceId"/>
     </Appenders>
 
     <Loggers>

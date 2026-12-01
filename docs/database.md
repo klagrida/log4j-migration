@@ -42,7 +42,8 @@ erDiagram
 ```
 
 The two tables are independent. `customer` belongs to the business domain (JPA entity `Customer`); `app_log`
-belongs to logging and is written with plain JDBC by `DatabaseLogAppender`. It is not a JPA entity.
+belongs to logging: `DatabaseLogAppender` inserts a row (plain JDBC) for every log event that has an MDC `traceId`.
+It is not a JPA entity.
 
 ### `app_log` columns
 
@@ -53,7 +54,7 @@ belongs to logging and is written with plain JDBC by `DatabaseLogAppender`. It i
 | `logger` | full logger name | `com.example.logdemo.customer.CustomerService` |
 | `thread` | thread name | `main` |
 | `message` | formatted SLF4J message | `Rejected duplicate registration for jane@example.com` |
-| `trace_id` | MDC `traceId`, `NULL` if absent | `f329e8de-67fb-4325-b778-24651896164c` |
+| `trace_id` | MDC `traceId` (always set: events without it are not inserted) | `f329e8de-67fb-4325-b778-24651896164c` |
 | `stack_trace` | throwable, one line per frame, `NULL` if none | `com.example...DuplicateCustomerException: ...` |
 
 Useful queries:
@@ -74,7 +75,7 @@ select logger, level, count(*) from app_log group by logger, level order by coun
 - Location: `src/main/resources/db/migration` (Boot default).
 - Version: 8.5.x, managed by Boot 2.7. It officially supports PostgreSQL up to 15, which is why CI uses
   `postgres:15`.
-- Runs during context startup, **before** `DatabaseLogAppenderBinder` binds the appender, so `app_log` always
+- Runs during context startup, **before** `DataSourceConnector` gives the appender its `DataSource`, so `app_log` always
   exists when the first row is inserted.
 
 To change the schema, add `V2__description.sql`. Never edit `V1` after it has run anywhere.

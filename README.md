@@ -6,10 +6,10 @@ A small Spring Boot app used as a sandbox for migrating **Log4j 1.x → Log4j 2*
 |---|---|---|---|
 | `main` | 2.7.18 | 8 | SLF4J → `slf4j-log4j12` → **Log4j 1.2.17**, `log4j.properties` |
 | `log4j2-migration` (this) | 2.7.18 | 8 | SLF4J → `log4j-slf4j-impl` → **Log4j 2.17.2**, `log4j2-spring.xml` |
-| `boot4-upgrade` (later) | 4.x | 17+ | Log4j 2 |
+| `boot4-upgrade` | 4.2.0 | 17+ | Log4j 2.26.1 |
 
-What changed between the two: [main...log4j2-migration](https://github.com/klagrida/log4j-migration/compare/main...log4j2-migration),
-explained step by step in the [migration guide](docs/migration-guide.md).
+What changed: [main...log4j2-migration](https://github.com/klagrida/log4j-migration/compare/main...log4j2-migration),
+explained in the [migration guide](docs/migration-guide.md).
 
 📖 **Full documentation in [`docs/`](docs/README.md)**: [architecture](docs/architecture.md) ·
 [class reference](docs/classes.md) · [logging setup](docs/logging.md) · [database](docs/database.md) ·
@@ -22,10 +22,10 @@ explained step by step in the [migration guide](docs/migration-guide.md).
 - `log4j2-spring.xml` with three appenders:
   - `CONSOLE` – `Console`
   - `FILE` – `RollingFile` → `logs/app.log`
-  - `DB` – **custom `DatabaseLogAppender`, a Log4j 2 `@Plugin` extending `AbstractAppender`**, WARN and above →
-    `app_log` table
-- `DatabaseLogAppenderBinder` gives the appender Spring's `DataSource` after startup, and again after every Log4j
-  reconfiguration (Log4j 2 creates new appender instances then).
+  - `DB` – **custom `DatabaseLogAppender`, a Log4j 2 `@Plugin` extending `AbstractAppender`**: inserts events **that
+    have an MDC `traceId`** into the `app_log` table and ignores the others (they are still in the file)
+- `DataSourceConnector` (a few lines, unchanged from `main`) gives the appender Spring's `DataSource` once the app
+  has started.
 
 ### Log4j 2 on Spring Boot
 
@@ -39,8 +39,8 @@ explained step by step in the [migration guide](docs/migration-guide.md).
 mvn verify
 ```
 
-16 tests run against a **real PostgreSQL** (zonky embedded-postgres binaries, no Docker needed), including the
-custom appender writing to the `app_log` table and surviving a Log4j reconfiguration. JDK 8+ works; on JDK 9+ the
+11 tests run against a **real PostgreSQL** (zonky embedded-postgres binaries, no Docker needed), including the
+custom appender inserting only events with an id, also after a Log4j reconfiguration. JDK 8+ works; on JDK 9+ the
 code is compiled with `--release 8`.
 
 ## Run
@@ -54,8 +54,9 @@ DB_URL=jdbc:postgresql://localhost:5432/logdemo DB_USER=logdemo DB_PASSWORD=logd
 ```
 
 The demo runner registers a customer, then the same one again: you get INFO lines on the console and in
-`logs/app.log`, and the duplicate WARN (with stack trace and trace id) in `app_log`. The output is identical to
-`main`.
+`logs/app.log`; because the runner sets a `traceId`, its lines (including the duplicate WARN with stack trace) are
+also in `app_log`. Spring's startup lines have no `traceId`: they are only in the console and the file. Same output
+as `main`.
 
 ## CI
 

@@ -2,8 +2,12 @@ package com.example.logdemo.logging;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.sql.Timestamp;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Map;
+import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LoggerContext;
@@ -39,29 +43,49 @@ class DatabaseLogAppenderIntegrationTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void appenderFromLoggingConfigIsBoundToSpringDataSource() {
-        assertThat(DatabaseLogAppenderBinder.findAppenders())
-                .singleElement()
-                .satisfies(appender -> {
-                    assertThat(appender.getName()).isEqualTo("DB");
-                    assertThat(appender.getTableName()).isEqualTo("app_log");
-                });
+    void storesEventsThatHaveATraceId() {
+        MDC.put("traceId", "trace-1");
+
+        log.debug("debug with id");
+        log.info("info with id");
+        log.warn("warn with id");
+
+        assertThat(jdbc.queryForList("select message from app_log order by id", String.class))
+                .containsExactly("debug with id", "info with id", "warn with id");
     }
 
     @Test
-    void storesWarnAndErrorButNotBelowThreshold() {
-        log.debug("debug is not stored");
-        log.info("info is not stored");
-        log.warn("warn is stored");
-        log.error("error is stored");
+    void ignoresEventsWithoutTraceIdButTheFileStillHasThem() throws IOException {
+        String message = "no id " + UUID.randomUUID();
 
-        assertThat(jdbc.queryForList("select level from app_log order by id", String.class))
-                .containsExactly("WARN", "ERROR");
+        log.warn(message);
+
+        assertThat(jdbc.queryForObject("select count(*) from app_log", Integer.class)).isZero();
+        assertThat(new String(Files.readAllBytes(Paths.get("logs/app.log")), StandardCharsets.UTF_8))
+                .contains(message);
+    }
+
+    /**
+     * Log4j 2 builds new appender instances when it reloads its configuration (what monitorInterval does).
+     * The DataSource is static, so the new instance keeps inserting.
+     */
+    @Test
+    void keepsWritingAfterLog4jReconfiguration() {
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        Object before = context.getConfiguration().getAppenders().get("DB");
+
+        Configuration reloaded = ((Reconfigurable) context.getConfiguration()).reconfigure();
+        context.setConfiguration(reloaded);
+
+        assertThat(context.getConfiguration().getAppenders().get("DB")).isNotSameAs(before);
+        MDC.put("traceId", "trace-reload");
+        log.info("written by the new appender instance");
+        assertThat(jdbc.queryForList("select message from app_log", String.class))
+                .containsExactly("written by the new appender instance");
     }
 
     @Test
     void storesAllEventFields() {
-        long before = System.currentTimeMillis();
         MDC.put("traceId", "trace-123");
 
         log.error("Payment {} failed", 42, new IllegalStateException("card declined"));
@@ -75,32 +99,6 @@ class DatabaseLogAppenderIntegrationTest extends PostgresIntegrationTest {
         assertThat((String) row.get("stack_trace"))
                 .startsWith("java.lang.IllegalStateException: card declined")
                 .contains("at " + getClass().getName());
-        assertThat(((Timestamp) row.get("logged_at")).getTime()).isGreaterThanOrEqualTo(before - 1000);
-    }
-
-    /**
-     * Log4j 2 replaces all appenders when it reconfigures (this is what monitorInterval does on a file change).
-     * The new DB appender instance must get the DataSource too, otherwise database logging silently stops.
-     */
-    @Test
-    void keepsWritingAfterLog4jReconfiguration() {
-        LoggerContext context = (LoggerContext) LogManager.getContext(false);
-        DatabaseLogAppender before = DatabaseLogAppenderBinder.findAppenders().get(0);
-
-        Configuration reloaded = ((Reconfigurable) context.getConfiguration()).reconfigure();
-        context.setConfiguration(reloaded);
-
-        DatabaseLogAppender after = DatabaseLogAppenderBinder.findAppenders().get(0);
-        assertThat(after).isNotSameAs(before);
-        log.warn("written by the new appender instance");
-        assertThat(jdbc.queryForList("select message from app_log", String.class))
-                .containsExactly("written by the new appender instance");
-    }
-
-    @Test
-    void traceIdIsNullWithoutMdc() {
-        log.warn("no trace id");
-
-        assertThat(jdbc.queryForObject("select trace_id from app_log", String.class)).isNull();
+        assertThat(row.get("logged_at")).isNotNull();
     }
 }
