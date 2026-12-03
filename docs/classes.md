@@ -1,6 +1,7 @@
 # Class reference
 
-All classes live under `com.example.logdemo`.
+All classes live under `com.example.logdemo`. This page describes the `boot4-upgrade` branch; **(changed)** marks
+what differs from `main` (Log4j 1). The Boot 4 upgrade itself only touched `Customer` and `CustomerServiceTest`.
 
 ```mermaid
 classDiagram
@@ -19,15 +20,16 @@ classDiagram
         <<interface>>
     }
     class Customer
-    class AppenderSkeleton {
-        <<Log4j 1>>
+    class AbstractAppender {
+        <<Log4j 2>>
     }
     class DatabaseLogAppender {
+        <<@Plugin DatabaseLog>>
         -DataSource dataSource$
         -String idKey
+        +createAppender(name, idKey)$
         +setDataSource(DataSource)$
-        +setIdKey(String)
-        #append(LoggingEvent)
+        +append(LogEvent)
     }
     class DataSourceConnector {
         +connect()
@@ -37,22 +39,22 @@ classDiagram
     DemoRunner --> CustomerService
     CustomerService --> CustomerRepository
     CustomerRepository ..> Customer
-    DatabaseLogAppender --|> AppenderSkeleton
+    DatabaseLogAppender --|> AbstractAppender
     DataSourceConnector ..> DatabaseLogAppender : setDataSource()
 ```
 
 ## Main code
 
-### `Application`
+### `Application` (changed)
 
-Spring Boot entry point. Before `SpringApplication.run` it sets
-`org.springframework.boot.logging.LoggingSystem=none`: Boot has no Log4j 1 support and would otherwise pick
-`JavaLoggingSystem`. With `none`, Log4j 1 configures itself from `log4j.properties`, and `logging.level.*` in
-`application.properties` has no effect.
+Spring Boot entry point; just `SpringApplication.run`. The `LoggingSystem=none` workaround from `main` is gone:
+Boot manages logging with `Log4J2LoggingSystem` and loads `log4j2-spring.xml`.
 
 ### `DemoRunner`
 
-`CommandLineRunner` that produces sample logs on startup:
+`CommandLineRunner` that produces sample logs on startup. Uses Lombok (`@Slf4j`, `@RequiredArgsConstructor`) like
+many real projects, to show that the Lombok and Log4j annotation processors must both be declared (see
+[trap 3](boot4-upgrade.md#the-lombok-variant-of-this-trap-any-jdk)).
 
 1. puts a random UUID into the MDC as `traceId`,
 2. registers a customer, then the same email again (WARN with stack trace, exception caught),
@@ -63,86 +65,96 @@ Disabled in tests with `logdemo.runner.enabled=false`.
 
 ### `customer.Customer`, `CustomerRepository`, `DuplicateCustomerException`
 
-- `Customer`: JPA entity on table `customer` (`id`, `name`, `email` unique, `createdAt`), `javax.persistence`.
+- `Customer` **(changed)**: JPA entity on table `customer` (`id`, `name`, `email` unique, `createdAt`). Imports moved from `javax.persistence` to `jakarta.persistence`. `createdAt` is an `Instant`, stored in JVM local time like on Boot 2.7, see [database](database.md#instant-columns-and-the-hibernate-7-change).
 - `CustomerRepository`: Spring Data `JpaRepository<Customer, Long>` with `findByEmail`, `existsByEmail`.
 - `DuplicateCustomerException`: unchecked, thrown on a duplicate email.
 
 ### `customer.CustomerService`
 
-Business logic; uses only the SLF4J API, so it does not change in the migration.
+Business logic; uses only the SLF4J API, so the migration did not touch it.
 
 `register(name, email)` logs DEBUG "Registering customer {}", then either INFO "Registered customer id={} ..." or,
 for a duplicate, WARN "Rejected duplicate registration for {}" **with the exception** and throws.
 
-### `logging.DatabaseLogAppender`
+### `logging.DatabaseLogAppender` (changed)
 
-The custom **Log4j 1** appender (`extends AppenderSkeleton`), the class the migration rewrites.
-
-**Rule:** insert the event into `app_log` **only if it has an id** (MDC key `idKey`, default `traceId`).
-Events without an id are ignored; the `FILE` appender still logs them.
+The custom appender, rewritten from a Log4j 1 `AppenderSkeleton` into a **Log4j 2 plugin**. Same rule as before:
+insert the event into `app_log` **only if it has an id** (MDC key `idKey`, default `traceId`).
 
 ```java
-protected void append(LoggingEvent event) {
-    Object id = event.getMDC(idKey);
-    if (id == null || dataSource == null) {
-        return;                       // no id: not stored in the database
+@Plugin(name = "DatabaseLog", category = Core.CATEGORY_NAME, elementType = Appender.ELEMENT_TYPE)
+public final class DatabaseLogAppender extends AbstractAppender {
+
+    @PluginFactory                                   // <DatabaseLog name="DB" idKey="traceId"/>
+    public static DatabaseLogAppender createAppender(
+            @PluginAttribute("name") String name,
+            @PluginAttribute(value = "idKey", defaultString = "traceId") String idKey) { ... }
+
+    @Override
+    public void append(LogEvent event) {
+        String id = event.getContextData().getValue(idKey);
+        if (id == null || dataSource == null) {
+            return;                                  // no id: not stored in the database
+        }
+        // insert logged_at, level, logger, thread, message, trace_id, stack_trace
     }
-    // insert logged_at, level, logger, thread, message, trace_id, stack_trace
 }
 ```
 
-| Member | Purpose |
-|---|---|
-| `setIdKey(String)` | called by Log4j for `log4j.appender.DB.IdKey=traceId` |
-| `static setDataSource(DataSource)` | called by `DataSourceConnector`; static because Log4j creates the appender before Spring exists |
-| `append(LoggingEvent)` | the rule above + one `PreparedStatement` insert |
-| `requiresLayout()` | `false` |
-| `close()` | `closed = true` |
+| Member | Purpose | Log4j 1 equivalent on `main` |
+|---|---|---|
+| `@Plugin(name = "DatabaseLog")` | lets `log4j2-spring.xml` use `<DatabaseLog>` | class name in `log4j.appender.DB=` |
+| `createAppender(name, idKey)` | `@PluginFactory`, called by Log4j with the XML attributes | no-arg constructor + `setIdKey()` |
+| `static setDataSource(DataSource)` | called by `DataSourceConnector` | same |
+| `append(LogEvent)` | the rule above + one `PreparedStatement` insert | `append(LoggingEvent)` |
 
-| Column | Log4j 1 API |
-|---|---|
-| `logged_at` | `event.getTimeStamp()` |
-| `level` | `event.getLevel().toString()` |
-| `logger` | `event.getLoggerName()` |
-| `thread` | `event.getThreadName()` |
-| `message` | `event.getRenderedMessage()` |
-| `trace_id` | `event.getMDC(idKey)` |
-| `stack_trace` | `event.getThrowableStrRep()` joined with line separators |
+| Column | Log4j 2 API | Log4j 1 API on `main` |
+|---|---|---|
+| `logged_at` | `event.getTimeMillis()` | `getTimeStamp()` |
+| `level` | `event.getLevel().name()` | `getLevel().toString()` |
+| `logger` | `event.getLoggerName()` | same |
+| `thread` | `event.getThreadName()` | same |
+| `message` | `event.getMessage().getFormattedMessage()` | `getRenderedMessage()` |
+| `trace_id` | `event.getContextData().getValue(idKey)` | `getMDC(idKey)` |
+| `stack_trace` | `event.getThrown()` printed with `printStackTrace` | `getThrowableStrRep()` joined |
 
-SQL errors go to Log4j's `errorHandler`; nothing is thrown to the code that logged.
+SQL errors go to `error(msg, event, e)` (Log4j 2's error handler); nothing is thrown to the code that logged.
+
+Log4j finds the plugin through `Log4j2Plugins.dat`, generated at compile time by `log4j-core`'s annotation
+processor (see [logging setup](logging.md#the-custom-appender-in-short)).
 
 ### `logging.DataSourceConnector`
 
-Small Spring `@Component`:
-
-- on `ContextRefreshedEvent` → `DatabaseLogAppender.setDataSource(dataSource)` (Flyway has created `app_log` by then),
-- on `ContextClosedEvent` → `setDataSource(null)` (so nothing is written to a closed pool).
-
-It does not depend on Log4j at all, so it stays the same through the migration.
+**Unchanged from `main`.** Small Spring `@Component`: `ContextRefreshedEvent` → `DatabaseLogAppender.setDataSource(dataSource)`,
+`ContextClosedEvent` → `setDataSource(null)`. Because the `DataSource` is static, the new appender instances Log4j 2
+creates on a reconfiguration get it too.
 
 ## Test code
 
 ### `support.PostgresIntegrationTest`
 
-Base class: starts one embedded PostgreSQL per JVM (zonky, no Docker), points `spring.datasource.*` at it,
-disables `DemoRunner`. All subclasses share one Spring context.
+Base class: one embedded PostgreSQL per JVM (zonky, no Docker), `spring.datasource.*` pointed at it, `DemoRunner`
+disabled. All subclasses share one Spring context.
 
-### `customer.CustomerServiceTest`
+### `customer.CustomerServiceTest` (one test added on `boot4-upgrade`)
 
 | Test | Checks |
 |---|---|
-| `registersCustomerInPostgres` | customer saved and found; **no MDC id → nothing in `app_log`** |
-| `storesTheServiceLogLinesInAppLogWhenATraceIdIsSet` | with `traceId` set, the DEBUG/INFO/DEBUG/WARN lines are stored; the WARN row has logger, message, trace id, stack trace |
+| `registersCustomerInPostgres` | customer saved and found; no MDC id → nothing in `app_log` |
+| **`storesCreatedAtInJvmLocalTimeLikeBeforeTheBoot4Upgrade`** (new) | raw `created_at` equals the `Instant` in JVM local time, as Hibernate 5 wrote it; tests run in `Europe/Paris` so this also fails on UTC CI if the mapping changes |
+| `storesTheServiceLogLinesInAppLogWhenATraceIdIsSet` | with `traceId`, the DEBUG/INFO/DEBUG/WARN lines are stored; WARN row has logger, message, trace id, stack trace |
 
-### `logging.DatabaseLogAppenderIntegrationTest`
+### `logging.DatabaseLogAppenderIntegrationTest` (one test added)
 
 | Test | Checks |
 |---|---|
 | `storesEventsThatHaveATraceId` | DEBUG, INFO, WARN with `traceId` → 3 rows |
 | `ignoresEventsWithoutTraceIdButTheFileStillHasThem` | no `traceId` → 0 rows, but the line is in `logs/app.log` |
 | `storesAllEventFields` | every column, including thread and stack trace |
+| **`keepsWritingAfterLog4jReconfiguration`** (new) | reloads the configuration like `monitorInterval` does: the `DB` appender is a new instance and still inserts |
 
-### `logging.LoggingBackendTest`
+### `logging.LoggingBackendTest` (rewritten, now a Spring test)
 
-Guards the wiring (rewritten on the migration branch): SLF4J is bound to Log4j 1; `log4j.properties` created
-`CONSOLE`, `FILE` and `DB` (with `IdKey=traceId`); Logback is not on the classpath.
+SLF4J is bound to `org.apache.logging.slf4j.Log4jLoggerFactory`; the `LoggingSystem` is `Log4J2LoggingSystem`;
+`log4j2-spring.xml` is loaded with `CONSOLE`, `FILE`, `DB` (`idKey=traceId`); Log4j 1 and Logback are not on the
+classpath. It needs Spring because `log4j2-spring.xml` is loaded by Spring Boot, not by Log4j on its own.

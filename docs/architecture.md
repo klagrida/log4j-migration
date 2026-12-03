@@ -1,5 +1,8 @@
 # Architecture
 
+> Describes the `boot4-upgrade` branch (Spring Boot 4.2, Log4j 2.26). For the Log4j 1 version see
+> [`main`](https://github.com/klagrida/log4j-migration/blob/main/docs/architecture.md).
+
 ## Components
 
 ```mermaid
@@ -11,11 +14,11 @@ flowchart LR
     end
 
     subgraph Logging["Logging stack"]
-        SLF4J[SLF4J API] --> Binding[slf4j-log4j12]
-        Binding --> Log4j[Log4j 1.2.17]
-        Log4j --> Console[CONSOLE<br/>ConsoleAppender]
-        Log4j --> File[FILE<br/>RollingFileAppender]
-        Log4j --> DB[DB<br/>DatabaseLogAppender]
+        SLF4J[SLF4J 2 API] --> Binding[log4j-slf4j2-impl]
+        Binding --> Log4j[Log4j 2.26.1<br/>log4j2-spring.xml]
+        Log4j --> Console[CONSOLE<br/>Console]
+        Log4j --> File[FILE<br/>RollingFile]
+        Log4j --> DB["DB<br/>DatabaseLogAppender<br/>(@Plugin DatabaseLog)"]
     end
 
     Runner -. logs .-> SLF4J
@@ -27,35 +30,33 @@ flowchart LR
 ```
 
 The application is deliberately small: one entity, one repository, one service. Its job is to produce realistic
-log traffic (DEBUG, INFO, WARN with a stack trace, MDC values) through a realistic logging stack.
+log traffic through a realistic logging stack.
 
 ## Who logs through what
 
-| Source | API used | How it reaches Log4j 1 |
+| Source | API used | How it reaches Log4j 2 |
 |---|---|---|
-| Our code (`CustomerService`, `DemoRunner`) | SLF4J | `slf4j-log4j12` binding |
-| Spring Framework / Spring Boot | Commons Logging (`spring-jcl`) | `spring-jcl` detects SLF4J on the classpath and delegates to it |
-| HikariCP, Flyway | SLF4J | `slf4j-log4j12` binding |
-| Hibernate | JBoss Logging | JBoss Logging detects Log4j 1 directly (`org.apache.log4j.LogManager`) |
-| PostgreSQL JDBC driver | `java.util.logging` | not routed (JUL stays separate, which is fine) |
-
-This matters for the migration: after switching to Log4j 2, every row of this table must still end up in the
-new backend (see [migration guide](migration-guide.md#check-every-logging-api-still-arrives)).
+| Our code (`CustomerService`, `DemoRunner`) | SLF4J 2 | `log4j-slf4j2-impl` provider |
+| Spring Framework / Spring Boot | Commons Logging (`commons-logging` 1.4; Spring 7 dropped `spring-jcl`) | detects `log4j-api` and uses it directly |
+| HikariCP, Flyway | SLF4J 2 | `log4j-slf4j2-impl` provider |
+| Hibernate | JBoss Logging | JBoss Logging detects `log4j-api` directly |
+| PostgreSQL JDBC driver | `java.util.logging` | `log4j-jul` (Boot installs `Log4jBridgeHandler`) |
 
 ## Startup sequence
 
 ```mermaid
 sequenceDiagram
-    participant Main as Application.main
-    participant L4J as Log4j 1 (LogManager)
     participant Boot as SpringApplication
+    participant L4J as Log4j 2 (LoggerContext)
+    participant LS as Log4J2LoggingSystem
     participant Fly as Flyway
     participant Conn as DataSourceConnector
     participant App as DatabaseLogAppender
 
-    Main->>Main: set LoggingSystem=none
-    Main->>Boot: run()
-    Note over L4J: First Logger lookup triggers Log4j's static init:<br/>reads log4j.properties, creates CONSOLE, FILE, DB<br/>(DB has no DataSource yet)
+    Boot->>L4J: first Logger lookup (quiet placeholder config)
+    Boot->>LS: ApplicationEnvironmentPreparedEvent
+    LS->>L4J: load log4j2-spring.xml
+    Note over L4J: @PluginFactory createAppender() creates DB<br/>(no DataSource yet)
     Boot->>Boot: create DataSource (Hikari)
     Boot->>Fly: migrate (creates customer, app_log)
     Boot-->>Conn: ContextRefreshedEvent
@@ -66,30 +67,33 @@ sequenceDiagram
     Conn->>App: setDataSource(null)
 ```
 
-1. **Log4j starts before Spring**, so the appender cannot get the `DataSource` from `log4j.properties`.
-   `DataSourceConnector` sets it (a static field) once the context is up, after Flyway has created `app_log`.
-2. Until then the appender has no `DataSource` and simply skips the insert.
-3. On shutdown the `DataSource` is removed before Hikari closes the pool.
+1. **Log4j starts before Spring**, as on `main`: Boot loads `log4j2-spring.xml` once the `Environment` is ready, but
+   still before any bean exists. `DataSourceConnector` sets the `DataSource` (a static field) once the context is up.
+2. Until then the appender has no `DataSource` and skips the insert.
+3. If Log4j 2 reloads its configuration later, it creates a **new** `DB` appender instance; the static `DataSource`
+   means it keeps inserting.
 
 ## Path of one log call
 
 `log.warn("Rejected duplicate registration for {}", email, ex)` in `CustomerService`, with `traceId` in the MDC:
 
-1. SLF4J formats the message (`{}` → email) and hands it to `org.slf4j.impl.Log4jLoggerAdapter`.
-2. The adapter calls Log4j 1's `Logger.log(...)`; the level check passes (`com.example.logdemo=DEBUG`).
-3. The event goes to the three appenders on the root logger.
-4. `CONSOLE` and `FILE` write it with their `PatternLayout` (including `%X{traceId}`).
-5. `DatabaseLogAppender.append()` finds `traceId` in the MDC and inserts one row, stack trace included.
+1. SLF4J 2 hands the call to `org.apache.logging.slf4j.Log4jLogger` (from `log4j-slf4j2-impl`).
+2. Log4j 2 checks the level of the `LoggerConfig` for `com.example.logdemo` (DEBUG): WARN passes.
+3. A `LogEvent` is built: formatted message, throwable, a snapshot of the ThreadContext (`traceId`).
+4. The root `LoggerConfig` passes it to `CONSOLE`, `FILE` and `DB`.
+5. `CONSOLE` and `FILE` write it with `PatternLayout`.
+6. `DatabaseLogAppender.append()` finds `traceId` in the context data and inserts one row.
 
-The same call **without** `traceId`: steps 1-4 are identical, and in step 5 the appender returns without inserting.
+The same call **without** `traceId`: identical until step 6, where the appender returns without inserting.
 
 ## Design decisions
 
 | Decision | Why |
 |---|---|
 | Insert only events with an id | Matches the real project: the file has everything, the database only events with an id. |
-| `DataSource` in a static field, set by a small Spring bean | Simplest way to connect an appender created by Log4j (before Spring) to Spring's pool. |
+| `DataSource` in a static field, set by a small Spring bean | Simplest way to connect an appender created by Log4j (before Spring) to Spring's pool; also survives Log4j 2 reconfigurations. |
 | Appender uses its own pooled connection, autocommit | A log row survives even if the business transaction that logged it rolls back. |
-| DB appender declared in `log4j.properties`, not attached from code | All logging setup in one file, survives reconfiguration, translates 1:1 to Log4j 2. See [config file or code?](logging.md#declaring-the-db-appender-config-file-or-code) |
+| `log4j2-spring.xml`, not `log4j2.xml` | Loaded once, by Boot; `logging.level.*` and Spring profiles work. |
+| `%d{DEFAULT}` instead of `%d{ISO8601}` | Keeps log lines identical to the Log4j 1 format. |
+| DB appender declared in `log4j2-spring.xml`, not added from code | All logging setup in one file. Appenders added from code are lost on every reconfiguration. See [config file or code?](logging.md#declaring-the-db-appender-config-file-or-code) |
 | Flyway owns the schema, Hibernate only validates | `app_log` is not a JPA entity, and the schema should be explicit. |
-| Non-web app (`CommandLineRunner`) | Keeps the logging output focused. |

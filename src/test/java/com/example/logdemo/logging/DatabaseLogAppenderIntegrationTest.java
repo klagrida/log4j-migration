@@ -9,6 +9,10 @@ import java.nio.file.Paths;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.Reconfigurable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,6 +63,25 @@ class DatabaseLogAppenderIntegrationTest extends PostgresIntegrationTest {
         assertThat(jdbc.queryForObject("select count(*) from app_log", Integer.class)).isZero();
         assertThat(new String(Files.readAllBytes(Paths.get("logs/app.log")), StandardCharsets.UTF_8))
                 .contains(message);
+    }
+
+    /**
+     * Log4j 2 builds new appender instances when it reloads its configuration (what monitorInterval does).
+     * The DataSource is static, so the new instance keeps inserting.
+     */
+    @Test
+    void keepsWritingAfterLog4jReconfiguration() {
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        Object before = context.getConfiguration().getAppenders().get("DB");
+
+        Configuration reloaded = ((Reconfigurable) context.getConfiguration()).reconfigure();
+        context.setConfiguration(reloaded);
+
+        assertThat(context.getConfiguration().getAppenders().get("DB")).isNotSameAs(before);
+        MDC.put("traceId", "trace-reload");
+        log.info("written by the new appender instance");
+        assertThat(jdbc.queryForList("select message from app_log", String.class))
+                .containsExactly("written by the new appender instance");
     }
 
     @Test
