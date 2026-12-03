@@ -52,7 +52,9 @@ Boot manages logging with `Log4J2LoggingSystem` and loads `log4j2-spring.xml`.
 
 ### `DemoRunner`
 
-`CommandLineRunner` that produces sample logs on startup:
+`CommandLineRunner` that produces sample logs on startup. Uses Lombok (`@Slf4j`, `@RequiredArgsConstructor`) like
+many real projects, to show that the Lombok and Log4j annotation processors must both be declared (see
+[trap 3](boot4-upgrade.md#the-lombok-variant-of-this-trap-any-jdk)).
 
 1. puts a random UUID into the MDC as `traceId`,
 2. registers a customer, then the same email again (WARN with stack trace, exception caught),

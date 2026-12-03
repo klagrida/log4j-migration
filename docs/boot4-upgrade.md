@@ -27,9 +27,10 @@ Diff: [log4j2-migration...boot4-upgrade](https://github.com/klagrida/log4j-migra
 
 | File | Change |
 |---|---|
-| `pom.xml` | parent 4.2.0; `java.version` 17; Java 8 profile removed; `flyway-core` → `spring-boot-starter-flyway` + `flyway-database-postgresql`; compiler plugin declares the Log4j plugin processor; Surefire runs tests in `Europe/Paris`; enforcer also bans `log4j-slf4j-impl`; zonky 2.2.3 |
+| `pom.xml` | parent 4.2.0; `java.version` 17; Java 8 profile removed; `flyway-core` → `spring-boot-starter-flyway` + `flyway-database-postgresql`; Lombok added; compiler plugin declares the Lombok and Log4j plugin processors; Surefire runs tests in `Europe/Paris`; enforcer also bans `log4j-slf4j-impl`; zonky 2.2.3 |
 | `Customer.java` | `javax.persistence.*` → `jakarta.persistence.*` |
 | `application.properties` | `hibernate.type.preferred_instant_jdbc_type=TIMESTAMP` |
+| `DemoRunner.java` | Lombok `@Slf4j` + `@RequiredArgsConstructor` (shows the Lombok processor trap) |
 | `CustomerServiceTest.java` | new test `storesCreatedAtInJvmLocalTimeLikeBeforeTheBoot4Upgrade` |
 | `.github/workflows/ci.yml` | matrix Java 17/21/25, smoke on Java 17 and `postgres:17` |
 | **Logging code** (`DatabaseLogAppender`, `DataSourceConnector`, `log4j2-spring.xml`) | **unchanged** |
@@ -89,21 +90,42 @@ Fix: declare the processor explicitly:
     <configuration>
         <annotationProcessorPaths>
             <path>
+                <groupId>org.projectlombok</groupId>
+                <artifactId>lombok</artifactId>
+                <version>${lombok.version}</version>
+            </path>
+            <path>
                 <groupId>org.apache.logging.log4j</groupId>
                 <artifactId>log4j-core</artifactId>
                 <version>${log4j2.version}</version>
             </path>
         </annotationProcessorPaths>
         <annotationProcessors>
+            <processor>lombok.launch.AnnotationProcessorHider$AnnotationProcessor</processor>
             <processor>org.apache.logging.log4j.core.config.plugins.processor.PluginProcessor</processor>
         </annotationProcessors>
     </configuration>
 </plugin>
 ```
 
-Listing only `PluginProcessor` also silences the build warning from Log4j's `GraalVmProcessor`. If the project
-uses other processors (Lombok, MapStruct, `spring-boot-configuration-processor`), add them to the same lists,
-because declaring `annotationProcessorPaths` turns off classpath discovery for all of them.
+`${lombok.version}` and `${log4j2.version}` are inherited from the Boot parent; don't redefine them. Listing the
+processors also silences the build warning from Log4j's `GraalVmProcessor`.
+
+#### The Lombok variant of this trap (any JDK)
+
+Most projects already declare Lombok in `annotationProcessorPaths`. That alone turns off classpath discovery, on
+**every** JDK (17 included): Lombok runs, `PluginProcessor` doesn't. The code compiles, `@Slf4j` works, but
+`Log4j2Plugins.dat` is missing and `<DatabaseLog>` is `CLASS_NOT_FOUND`. IntelliJ copies the same processor path
+from the POM (*Settings → Compiler → Annotation Processors*), so the IDE fails the same way; after changing the
+POM, **Reload All Maven Projects** and **Rebuild Project**.
+
+This project uses Lombok in `DemoRunner` to show it. Removing `log4j-core` from the processor path reproduces it:
+`DemoRunner` still compiles, 5 tests fail.
+
+The `packages="..."` attribute of `<Configuration>` is not a fix: it is deprecated (2.19+), and its runtime package
+scan cannot read Spring Boot's nested JARs, so it fails with `java -jar` even when it works in the IDE. Rely on
+`Log4j2Plugins.dat` only. Every other processor (MapStruct, `spring-boot-configuration-processor`) goes in the
+same two lists.
 
 > This is not specific to Boot 4. The `log4j2-migration` branch has the same problem when compiled with
 > JDK 23+; it is only hidden there because its CI uses Java 8 and 17.

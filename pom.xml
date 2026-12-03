@@ -78,6 +78,13 @@
             <artifactId>spring-boot-starter-log4j2</artifactId>
         </dependency>
 
+        <!-- Lombok (version managed by Boot: lombok.version); compile-time only -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- Tests run against a real PostgreSQL (embedded binaries, no Docker needed) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -112,13 +119,21 @@
                     <argLine>-Duser.timezone=Europe/Paris</argLine>
                 </configuration>
             </plugin>
-            <!-- JDK 23+ no longer runs annotation processors found on the classpath. Without this, log4j-core's
-                 PluginProcessor does not generate Log4j2Plugins.dat and the <DatabaseLog> appender is CLASS_NOT_FOUND. -->
+            <!-- Annotation processors are listed explicitly: javac then ignores processors found on the classpath
+                 (also the default on JDK 23+). Every processor must be in BOTH lists:
+                 - Lombok: generates the @Slf4j logger and constructors;
+                 - log4j-core: PluginProcessor generates Log4j2Plugins.dat. Forget it and Lombok still works, but the
+                   <DatabaseLog> appender is CLASS_NOT_FOUND (the classic "Lombok project" trap). -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
                     <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>${lombok.version}</version>
+                        </path>
                         <path>
                             <groupId>org.apache.logging.log4j</groupId>
                             <artifactId>log4j-core</artifactId>
@@ -126,6 +141,7 @@
                         </path>
                     </annotationProcessorPaths>
                     <annotationProcessors>
+                        <processor>lombok.launch.AnnotationProcessorHider$AnnotationProcessor</processor>
                         <processor>org.apache.logging.log4j.core.config.plugins.processor.PluginProcessor</processor>
                     </annotationProcessors>
                 </configuration>

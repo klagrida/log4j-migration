@@ -2,8 +2,6 @@ package com.example.logdemo;
 
 import java.util.UUID;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -12,21 +10,20 @@ import org.springframework.stereotype.Component;
 import com.example.logdemo.customer.CustomerService;
 import com.example.logdemo.customer.DuplicateCustomerException;
 
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * Registers a few customers on startup (including one duplicate) so that running the JAR
  * produces INFO logs on the console/file and a WARN row in the app_log table.
  */
+@Slf4j
+@RequiredArgsConstructor
 @Component
 @ConditionalOnProperty(name = "logdemo.runner.enabled", havingValue = "true", matchIfMissing = true)
 public class DemoRunner implements CommandLineRunner {
 
-    private static final Logger log = LoggerFactory.getLogger(DemoRunner.class);
-
     private final CustomerService customerService;
-
-    public DemoRunner(CustomerService customerService) {
-        this.customerService = customerService;
-    }
 
     @Override
     public void run(String... args) {
