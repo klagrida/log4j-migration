@@ -22,9 +22,22 @@ Still excluded from every starter: `spring-boot-starter-logging` (Logback).
 The Log4j 2 version is managed by Boot's `log4j2.version` property (2.26.1 with Boot 4.2.0). Override it there to
 pick up a newer 2.x patch without upgrading Boot.
 
-### Enforcer rule
+### Enforcer rules
 
-`maven-enforcer-plugin` fails `mvn verify` if the old stack comes back through a transitive dependency:
+`maven-enforcer-plugin` runs three rules at `validate`:
+
+| Rule | Looks at | Fails when |
+|---|---|---|
+| `banDuplicatePomDependencyVersions` | this `pom.xml` only | the same dependency is declared twice (Maven alone only warns and keeps one) |
+| `bannedDependencies` | whole tree | a banned jar or version is on the classpath (list below) |
+| `dependencyConvergence` (limited to `org.slf4j`, `org.apache.logging.log4j`) | whole tree | two paths resolve the same logging artifact to different versions |
+
+`org.slf4j:slf4j-api:[,2.0.0)` is banned: an SLF4J **1.x** API does not see `log4j-slf4j2-impl`, prints
+`Failed to load class "org.slf4j.impl.StaticLoggerBinder"` and logs nothing. That happens when a version is
+pinned (`<slf4j.version>1.7.x`, an explicit `<version>`, another BOM); transitive 1.7 versions are already
+overridden by Boot's dependency management.
+
+`bannedDependencies` also fails if the old stack comes back through a transitive dependency:
 `ch.qos.logback:*`, `log4j:log4j`, `org.slf4j:slf4j-log4j12`, `org.slf4j:slf4j-reload4j`,
 `ch.qos.reload4j:reload4j`, `org.apache.logging.log4j:log4j-to-slf4j` (that one would route Log4j 2 → SLF4J →
 Log4j 2 in a loop), and `org.apache.logging.log4j:log4j-slf4j-impl` (the SLF4J **1** binding: SLF4J 2 ignores it and

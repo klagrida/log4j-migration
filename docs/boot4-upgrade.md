@@ -158,5 +158,5 @@ off logging. The enforcer rule now bans it.
 - [x] every auto-configured technology has its Boot 4 starter (Flyway here)
 - [x] `Log4j2Plugins.dat` generated on the newest JDK you build with
 - [x] `Instant` / `java.time` columns compared before/after on a **non-UTC** machine
-- [x] no SLF4J 1.x binding on the classpath (`mvn dependency:tree -Dincludes=org.apache.logging.log4j`)
+- [x] no SLF4J 1.x API or binding on the classpath (`mvn dependency:tree -Dincludes=org.slf4j,org.apache.logging.log4j`); enforcer bans `slf4j-api:[,2.0.0)`
 - [x] 12 tests green on Java 17, 21, 25; CI smoke job green on `postgres:17`
